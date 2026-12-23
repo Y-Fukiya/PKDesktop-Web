@@ -27,6 +27,6 @@ demo_tables <- function() {
   low$TIME_H[low$ID == "LD-06" & low$TIME_H == times[4]] <- NA  # time missing
   iv_times <- round(c(5 / 60, .25, .5, 1, 2, 4, 8, 12, 24), 4)
   iv <- frame(6L, "IV", 50, iv_times, function(t, cl, v, ka) 50 * 1000 / (20 * v) * (.7 * exp(-1.6 * ka * t) + .3 * exp(-.12 * cl / v * t)))
-  iv$ROUTE <- "INTRAVENOUS BOLUS"
+  iv$DOSE_UNIT <- "mg"; iv$ROUTE <- "INTRAVENOUS BOLUS"
   list(oral = oral, lowdose = low, iv = iv)
 }

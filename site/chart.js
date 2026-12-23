@@ -5,11 +5,11 @@ export const short = v => v === null || v === undefined ? "" : typeof v === "num
 const ticks = (max, count) => { const raw = max / count, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw * .999); const out = []; for (let v = 0; v <= max * 1.0001; v += step) out.push(Number(v.toPrecision(12))); return out; };
 
 export function draw(host, points, options) {
-  const { log, chosen, end, unit, fit, tall, partial, onPick } = options, width = Math.max(280, host.clientWidth), height = width < 520 ? 270 : tall ? 235 : 195;
+  const { log, chosen, end, unit, fit, tall, partial, starts = [], onPick } = options, width = Math.max(280, host.clientWidth), height = width < 520 ? 270 : tall ? 235 : 195;
   const m = { l: 58, r: chosen ? 62 : 16, t: 10, b: 40 }, shown = points.filter(p => p.t !== null && p.c !== null && (!log || p.c > 0));
   host.replaceChildren();
   if (!shown.length) { host.textContent = "表示できる濃度がありません。"; return { hidden: points.length }; }
-  const maxT = Math.max(...shown.map(p => p.t)) || 1, maxC = Math.max(...shown.map(p => p.c)) || 1, minC = Math.min(...shown.map(p => p.c));
+  const maxT = Math.max(...shown.map(p => p.t)) || 1, maxC = Math.max(...shown.map(p => p.c), ...starts.map(s => s.value)) || 1, minC = Math.min(...shown.map(p => p.c));
   const xs = maxT > 10 && maxT <= 72 ? Array.from({ length: Math.floor(maxT / (maxT > 30 ? 12 : 4)) + 1 }, (_, i) => i * (maxT > 30 ? 12 : 4)) : ticks(maxT, 5);
   const low = Math.floor(Math.log10(minC)), high = Math.ceil(Math.log10(maxC)) || 1, ys = log ? Array.from({ length: Math.max(high, low + 1) - low + 1 }, (_, i) => 10 ** (low + i)) : ticks(maxC * 1.04, 4);
   const top = log ? ys.at(-1) : maxC * 1.04, x = t => m.l + t / maxT * (width - m.l - m.r);
@@ -31,6 +31,10 @@ export function draw(host, points, options) {
     svg.append(make("line", { class: "fit-line", x1: x(fit.start), y1: y(at(fit.start)), x2: x(fit.end), y2: y(at(fit.end)) }));
     for (const p of groups.get(chosen) ?? []) if (fit.points.has(p.t)) svg.append(make("circle", { class: "fit-dot", cx: x(p.t), cy: y(p.c), r: 5 }));
   }
+  // The back-extrapolated C0: a straight line on a log axis, so a curve on a linear one.
+  const start = starts.find(s => s.key === chosen);
+  if (start) { const at = t => start.value * Math.exp(start.slope * t);
+    svg.append(make("path", { class: "fit-line start-line", fill: "none", d: Array.from({ length: 13 }, (_, i) => i / 12 * start.to).map((t, i) => `${i ? "L" : "M"}${x(t).toFixed(1)} ${y(at(t)).toFixed(1)}`).join("") }), make("circle", { class: "fit-dot", cx: x(0), cy: y(start.value), r: 5 })); }
   const mark = make("circle", { class: "dot", r: 5, visibility: "hidden" }), tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; svg.append(mark);
   const nearest = e => { const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) * width / box.width, py = (e.clientY - box.top) * height / box.height; let best = null, far = 1600;
     for (const p of shown) { const d = (x(p.t) - px) ** 2 + (y(p.c) - py) ** 2; if (d < far) { far = d; best = p; } } return best; };

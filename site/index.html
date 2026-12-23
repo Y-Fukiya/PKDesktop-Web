@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=4"></head>
+<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=5"></head>
 <body>
 <header class="top"><div><h1>PK Desktop Web</h1><p>合成データで試すNCAのデモです。計算はすべてこのブラウザの中で行います。<a href="https://github.com/Y-Fukiya/PKDesktop-Web#readme" target="_blank" rel="noopener">計算方法と注意点</a></p></div>
 <p id="status" class="status" role="status">準備しています（初回は約50 MBを読み込みます）</p></header>
@@ -26,7 +26,7 @@
       <div class="pair"><label>時刻（h）<input id="end" type="number" min="0.1" step="any" value="24" inputmode="decimal"></label>
       <label class="cut">終了後の許容幅（h）<input id="tolerance" type="number" min="0" step="any" value="0" inputmode="decimal"></label></div>
       <label class="check cut"><input id="aucint" type="checkbox">その時刻ちょうどまでのAUCも出す</label></div>
-    <label>投与時の濃度（C0）がないとき<select id="c0_method"><option value="none">補完しない</option><option value="zero">0とする</option></select></label><p id="c0-note" class="hint" hidden>静注では投与直後が最も高いため、「0とする」は選べません。</p>
+    <label>投与時の濃度（C0）がないとき<select id="c0_method"><option value="none">補完しない</option><option value="zero">0とする</option><option value="backextrap">最初の2点から逆外挿する</option></select></label><p id="c0-note" class="hint" hidden>投与後の最初の2点を通る直線（片対数）を0 hまで延ばしてC0を求めます。静注では投与直後が最も高いため、「0とする」は選べません。</p>
     <label>BLQ（定量下限未満）の扱い<select id="blq"><option value="exclude">除外する</option><option value="zero">すべて0とする</option></select></label>
     <label class="check"><input id="terminal" type="checkbox" checked>終末相を計算する（t½、AUCinf）</label>
     <details id="terminal-box"><summary>終末相の採用基準</summary>
@@ -48,4 +48,4 @@
   <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。</p>
     <button type="button" id="check" class="second" disabled>照合する</button> <span id="check-note" class="hint" role="status"></span><div id="check-table" class="scroll" hidden></div></details></section>
   <p class="foot">人や試験の実データは使っていません。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
-</div></main><script type="module" src="app.js?v=4"></script></body></html>
+</div></main><script type="module" src="app.js?v=5"></script></body></html>

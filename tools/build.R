@@ -33,6 +33,8 @@ page <- function(...) with(list(id = "ID", time = "TIME_H", concentration = "CON
   terminal_method = "auto", dosing_context = "single", dose_history_confirmed = TRUE, terminal_min_r_squared = 0.9, terminal_min_span_ratio = 2, aucinf_max_extrap_pct = 20, terminal_qc_action = "withhold"), ...)
 by_mouth <- function(...) page(dose = list(amount_column = "DOSE_MG", unit_column = "DOSE_UNIT", basis = "absolute", meaning = "actual_administered", reference = "declared_profile",
   route_column = "ROUTE", extravascular_values = list("ORAL")), derived_parameters = list("CLFO", "VZFO"), ...)
+by_vein <- function(...) page(dose = list(amount_column = "DOSE_MG", unit_column = "DOSE_UNIT", basis = "absolute", meaning = "actual_administered", reference = "declared_profile",
+  route_column = "ROUTE", extravascular_values = list()), derived_parameters = list("CLO", "VZO"), ...)
 off <- function(...) page(terminal_method = "none", ...)
 cases <- list(
   list(name = "経口：初期条件", data = "oral", spec = by_mouth()),
@@ -46,8 +48,12 @@ cases <- list(
   list(name = "BLQ・欠測：BLQを0にする", data = "lowdose", spec = by_mouth(blq = "zero")),
   list(name = "BLQ・欠測：投与時の濃度を0にする", data = "lowdose", spec = by_mouth(c0_method = "zero")),
   list(name = "BLQ・欠測：全点BLQを0にする", data = "lowdose", spec = page(blq = "zero", all_blq_policy = "zero", auc_method = "linear")),
-  list(name = "静注：C0を補完しない", data = "iv", spec = page()),
-  list(name = "静注：C0を0で補完", data = "iv", spec = page(c0_method = "zero")),
+  list(name = "静注：C0を逆外挿", data = "iv", spec = by_vein(c0_method = "backextrap")),
+  list(name = "静注：C0を逆外挿・線形台形", data = "iv", spec = by_vein(c0_method = "backextrap", auc_method = "linear")),
+  list(name = "静注：C0を逆外挿・0〜12 hのAUCを追加", data = "iv", spec = by_vein(c0_method = "backextrap"), auc_to = 12),
+  list(name = "静注：C0を補完しない", data = "iv", spec = by_vein()),
+  list(name = "静注：C0を0で補完", data = "iv", spec = by_vein(c0_method = "zero")),
+  list(name = "経口に逆外挿を指定（計算しない）", data = "lowdose", spec = by_mouth(c0_method = "backextrap")),
   list(name = "ローカル版の保存結果：終了24 h・AUCINT", data = "check_one", spec = one$spec),
   list(name = "ローカル版の保存結果：線形台形", data = "check_one", spec = with(one$spec, auc_method = "linear")),
   list(name = "ローカル版の保存結果：DM・VS付き", data = "check_two", spec = two$spec))
