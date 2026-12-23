@@ -3,7 +3,7 @@
 here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)))); source(file.path(here, "demo_data.R")); setwd(file.path(here, "..", "site"))
 api <- new.env(); sys.source("nca_core.R", api); sys.source("web_api.R", api); near <- function(a, b, tol = 1e-12) stopifnot(length(a) == length(b), all(abs(a - b) <= tol * abs(b)))
 spec <- function(...) modifyList(list(id = "ID", time = "TIME_H", concentration = "CONC", unit_column = "UNIT", blq_column = "BLQ", blq = "exclude", c0_method = "none", terminal_method = "none", dosing_context = "ongoing", auc_method = "lin up/log down"), list(...))
-run <- function(d, tau, at = 0, tol = .25, ...) api$web_nca(d, spec(...), NULL, list(tau = tau, at = at, tolerance = tol, dose_column = "DOSE"))
+run <- function(d, tau, at = 0, tol = .25, predose = "none", clearance = NULL, ...) api$web_nca(d, spec(...), NULL, list(tau = tau, at = at, tolerance = tol, predose = predose, dose_column = "DOSE"), clearance)
 get <- function(r, code, id = r$data$ID[1]) r$data$AVAL[r$data$PARAMCD == code & r$data$ID == id]
 area <- function(t, y, log_down = TRUE) { h <- diff(t); a <- head(y, -1); b <- tail(y, -1); sum(ifelse(log_down & b < a & b > 0, h * (a - b) / log(a / b), h * (a + b) / 2)) }
 fails <- function(x, text) stopifnot(inherits(e <- tryCatch(x, error = identity), "error"), grepl(text, conditionMessage(e), fixed = TRUE))
@@ -45,5 +45,16 @@ r <- run(x[setdiff(names(x), "ROUTE")], 12); stopifnot(!"CLFTAU" %in% r$data$PAR
 blank <- x; blank$ID <- "Z"; blank$BLQ <- "Y"; blank$CONC <- NA; r <- run(rbind(x, blank), 12); stopifnot(is.na(get(r, "AUCTAU", "Z")), is.na(get(r, "CMAX", "Z"))); near(get(r, "AUCTAU", "SS-01"), get(one, "AUCTAU"))
 gone <- x; gone$ID <- "G"; gone$TIME_H <- gone$TIME_H + 100; r <- run(rbind(x, gone), 12); stopifnot(!"G" %in% r$data$ID, any(r$notes$ID == "G"))
 two <- rbind(transform(x, PERIOD = "1"), transform(x, PERIOD = "2", CONC = CONC * 2, DOSE = 200)); r <- run(two, 12, groups = list("PERIOD")); near(r$data$AVAL[r$data$PARAMCD == "CLFTAU"], rep(get(one, "CLFTAU"), 2)); near(r$data$AVAL[r$data$PARAMCD == "AUCTAU"], get(one, "AUCTAU") * 1:2)
+# Entries that span another dose are pointed out; ordinary profiles are not.
+twice <- rbind(x[-nrow(x), ], transform(x, TIME_H = TIME_H + 12)); said <- function(r, text) any(grepl(text, r$notes$TEXT, fixed = TRUE))
+stopifnot(said(run(twice, 24), "再び上がっています"), said(run(twice, 12, 6, 1.2), "再び上がっています"), !said(run(twice, 12), "再び上がっています"), !said(run(d, 12), "再び上がっています"), !said(run(bolus, 8, c0_method = "backextrap"), "再び上がっています"))
+# A missing trough may be replaced by the one at the end, only when asked.
+bare <- x[-1, ]; stopifnot(is.na(get(run(bare, 12), "AUCTAU"))); r <- run(bare, 12, predose = "end"); near(get(r, "AUCTAU"), area(c(0, bare$TIME_H, 12), c(tail(bare$CONC, 1), bare$CONC, tail(bare$CONC, 1)))); near(get(r, "CMIN"), min(bare$CONC)); stopifnot(said(r, "代用しました"), all(r$data$N_INPUT == nrow(bare)))
+stopifnot(identical(run(x, 12, predose = "end")$data, one$data), is.na(get(run(bare[-nrow(bare), ], 12, predose = "end"), "AUCTAU")))
+# A sample just outside the window comes with the width that would include it, and that width works.
+late <- x; late$TIME_H[nrow(late)] <- 12.35; r <- run(late, 12); stopifnot(said(r, "0.35 h以上"), !any(grepl("AUCLST", r$notes$TEXT)), is.na(get(r, "AUCTAU")), !is.na(get(run(late, 12, tol = .35), "AUCTAU")))
+early <- x; early$TIME_H[1] <- -.5; stopifnot(said(run(early, 12), "0.5 h以上"), !is.na(get(run(early, 12, tol = .5), "AUCTAU")))
+# Clearance only for the compound that was given.
+two <- rbind(transform(x, ANALYTE = "P"), transform(x, ANALYTE = "M", CONC = CONC * .3)); r <- run(two, 12, groups = list("ANALYTE"), clearance = "P"); stopifnot(identical(r$data$ANALYTE[r$data$PARAMCD == "CLFTAU"], "P"), sum(r$data$PARAMCD == "AUCTAU") == 2L); near(get(r, "CLFTAU"), get(one, "CLFTAU"))
 fails(run(x, 0), "投与間隔"); fails(run(x, 12, 500), "濃度がありません"); fails(run(x, 12, tol = 2), "10%"); fails(run(x, 12, c0_method = "zero"), "0にできません")
 cat("steady state: all checks passed\n")

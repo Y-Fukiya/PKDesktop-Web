@@ -29,7 +29,9 @@ one <- get("0a5f49e1"); two <- get("8e8cbcb5")
 with <- function(s, ...) { new <- list(...); s <- utils::modifyList(s, new, keep.null = TRUE); if ("groups" %in% names(new)) s$groups <- new$groups; s }
 demo <- demo_tables(); twice <- demo$oral; twice$PERIOD <- "2"; twice$CONC <- signif(twice$CONC * 1.25, 4); # A bolus at steady state, timed from the first dose, with the trough at the dose and a sample after the next dose, given at 8.1 h.
 bolus <- do.call(rbind, lapply(1:3, function(i) { k <- .1 + .02 * i; t <- c(-.1, 1 / 12, .5, 1, 2, 4, 6, 8.05, 9); data.frame(ID = paste0("B", i), TIME_H = round(72 + t, 4), CONC = signif(100 / (18 + i) * 1000 * exp(-k * ifelse(t < 0, 8 + t, t %% 8.1)) / (1 - exp(-8 * k)), 4), UNIT = "ng/mL", BLQ = "N", DOSE = 100, DOSE_UNIT = "mg", ROUTE = "INTRAVENOUS BOLUS") }))
-all_tables <- c(demo, list(steady_iv = bolus, two_periods = rbind(demo$oral, twice), check_one = one$data, check_two = two$data))
+metabolite <- demo$steady; metabolite$ANALYTE <- "metabolite"; metabolite$CONC <- signif(metabolite$CONC * .3, 4)
+infusion <- do.call(rbind, lapply(1:3, function(i) { k <- .15 + .03 * i; t <- c(0, .5, 1, 2, 4, 8, 12, 24); data.frame(ID = paste0("F", i), TIME_H = t, CONC = signif(100000 / (k * 20) * (1 - exp(-k * pmin(t, 1))) * exp(-k * pmax(t - 1, 0)), 4), UNIT = "ng/mL", BLQ = "N", DOSE = 100, DOSE_UNIT = "mg", ROUTE = "INTRAVENOUS INFUSION") }))
+all_tables <- c(demo, list(two_analytes = rbind(demo$steady, metabolite), no_predose = demo$steady[!(demo$steady$TIME_H == 0 & demo$steady$ID %in% c("SS-02", "SS-04")), ], infusion = infusion, steady_iv = bolus, two_periods = rbind(demo$oral, twice), check_one = one$data, check_two = two$data))
 # The page builds the same object from its controls; keep the two in step.
 page <- function(...) with(list(id = "ID", time = "TIME_H", concentration = "CONC", groups = list("STUDYID", "PERIOD", "ANALYTE"), time_unit = "h", unit_column = "UNIT",
   blq_column = "BLQ", blq = "exclude", all_blq_policy = "missing", start = 0, end = NULL, c0_method = "none", auc_method = "lin up/log down",
@@ -39,7 +41,7 @@ by_mouth <- function(...) page(dose = list(amount_column = "DOSE_MG", unit_colum
 by_vein <- function(...) page(dose = list(amount_column = "DOSE_MG", unit_column = "DOSE_UNIT", basis = "absolute", meaning = "actual_administered", reference = "declared_profile",
   route_column = "ROUTE", extravascular_values = list()), derived_parameters = list("CLO", "VZO"), ...)
 off <- function(...) page(terminal_method = "none", ...)
-interval <- function(tau, dose, at = 0, tolerance = .25) list(tau = tau, at = at, tolerance = tolerance, dose_column = dose)
+interval <- function(tau, dose, at = 0, tolerance = .25, predose = "none") list(tau = tau, at = at, tolerance = tolerance, predose = predose, dose_column = dose)
 cases <- list(
   list(name = "経口：初期条件", data = "oral", spec = by_mouth()),
   list(name = "経口：分ける項目なし", data = "oral", spec = by_mouth(groups = list())),
@@ -61,6 +63,9 @@ cases <- list(
   list(name = "経口に逆外挿を指定（計算しない）", data = "lowdose", spec = by_mouth(c0_method = "backextrap")),
   list(name = "反復投与：定常状態", data = "steady", spec = off(), steady = interval(12, "DOSE_MG")),
   list(name = "反復投与：定常状態・線形台形", data = "steady", spec = off(auc_method = "linear"), steady = interval(12, "DOSE_MG")),
+  list(name = "反復投与：測定対象2つ、CLは親化合物だけ", data = "two_analytes", spec = off(), steady = interval(12, "DOSE_MG"), clearance = "parent"),
+  list(name = "反復投与：投与直前がなければ終わりの濃度で代用", data = "no_predose", spec = off(), steady = interval(12, "DOSE_MG", predose = "end")),
+  list(name = "点滴静注：1回投与", data = "infusion", spec = modifyList(by_vein(groups = list()), list(dose = list(amount_column = "DOSE")))),
   list(name = "反復投与：許容幅なし", data = "steady", spec = off(), steady = interval(12, "DOSE_MG", tolerance = 0)),
   list(name = "反復投与：静注ボーラス、72 hの投与から", data = "steady_iv", spec = off(groups = list(), c0_method = "backextrap"), steady = interval(8, "DOSE", 72)),
   list(name = "ローカル版の保存結果：終了24 h・AUCINT", data = "check_one", spec = one$spec),
@@ -72,7 +77,7 @@ frame <- function(d) list(names = I(names(d)), types = I(vapply(d, function(x) i
 json <- function(x, file) writeLines(jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", na = "null", digits = NA), file.path(site, "data", file), useBytes = TRUE)
 json(lapply(all_tables, frame), "tables.json")
 attach_api <- function(parent) { e <- new.env(parent = parent); sys.source(file.path(site, "web_api.R"), e); e }
-answer <- function(api) lapply(cases, function(x) api$web_nca(all_tables[[x$data]], x$spec, x$auc_to, x$steady))
+answer <- function(api) lapply(cases, function(x) api$web_nca(all_tables[[x$data]], x$spec, x$auc_to, x$steady, x$clearance))
 answers <- answer(attach_api(core))
 # The extracted file alone must already agree with the full app in ordinary R.
 alone <- new.env(parent = globalenv()); old <- setwd(site); sys.source("nca_core.R", alone); setwd(old)

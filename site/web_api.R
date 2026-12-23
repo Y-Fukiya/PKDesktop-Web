@@ -1,6 +1,6 @@
 # Joins the unchanged local calculation to the page. Also used to build the reference answers.
 # auc_to adds the AUC from 0 to that time while every other value still uses all samples.
-web_nca <- function(data, specification, auc_to = NULL, steady = NULL) {
+web_nca <- function(data, specification, auc_to = NULL, steady = NULL, clearance = NULL) {
   if (!is.null(steady)) { ready <- web_steady_input(data, specification, steady); data <- ready$data; specification <- ready$specification }
   s <- desktop_nca_specification(data, specification)
   before <- desktop_nca_preflight(data, s)
@@ -15,7 +15,11 @@ web_nca <- function(data, specification, auc_to = NULL, steady = NULL) {
     d <- rbind(d, extra[names(d)]); rownames(d) <- NULL
     more <- desktop_nca_public_warnings(part); lines <- c(lines, more[grepl("：AUCINT", more, fixed = TRUE)])
   }
-  if (!is.null(steady)) { d <- web_steady_values(d, ready); lines <- c(gsub("AUCINT", "AUCTAU", lines, fixed = TRUE), ready$notes) }
+  if (!is.null(steady)) { d <- web_steady_values(d, ready); 
+    lines <- lines[!grepl("：AUCLST：", lines, fixed = TRUE)]; lines <- gsub("AUCLST・|・AUCLST", "", gsub("AUCINT", "AUCTAU", lines, fixed = TRUE)) # not shown for an interval
+    lines <- c(lines, ready$notes) }
+  # The dose belongs to one compound, so a metabolite gets no clearance from it.
+  if (!is.null(clearance)) { d <- d[!(d$PARAMCD %in% c("CLFO", "VZFO", "CLO", "VZO", "CLFTAU", "CLTAU") & as.character(d$ANALYTE) != clearance), , drop = FALSE]; rownames(d) <- NULL }
   by <- as.character(unlist(s$groups))
   strata <- if (length(by)) split(d, lapply(d[by], function(x) factor(x, unique(x))), drop = TRUE) else list(d)
   overall <- do.call(rbind, lapply(strata, function(part) do.call(rbind, lapply(unique(part$PARAMCD), function(code) {
@@ -61,6 +65,7 @@ web_steady_input <- function(data, specification, steady) {
   pk_assert(length(at) == 1L && is.finite(at) && at >= 0, "解析する投与の時刻は0以上の時間（h）にしてください。")
   pk_assert(length(slack) == 1L && is.finite(slack) && slack >= 0 && slack <= tau / 10, "採血時刻の許容幅は、投与間隔の10%以下にしてください。")
   pk_assert(!identical(specification$c0_method, "zero"), "定常状態では、投与時の濃度を0にできません。")
+  fill <- identical(steady$predose, "end")
   id <- specification$id; keys <- c(id, unlist(specification$groups)); time <- specification$time; conc <- specification$concentration
   group <- desktop_pk_group(data, keys); data[[time]] <- as.numeric(data[[time]]); if (at != 0) data[[time]] <- round(data[[time]] - at, 9) # 144.1 - 144 is not exactly 0.1
   blq <- if (nzchar(specification$blq_column %||% "")) desktop_pk_flag(data[[specification$blq_column]], specification$blq_column, "strict") else rep(FALSE, nrow(data))
@@ -70,7 +75,7 @@ web_steady_input <- function(data, specification, steady) {
   for (g in unique(group$group)) {
     rows <- which(group$group == g); name <- paste(paste(keys, unlist(group$identities[rows[1L], ]), sep = "="), collapse = " / ")
     note <- function(...) notes <<- c(notes, paste0(name, "：", ...))
-    own <- data[rows[is.na(data[[time]][rows]) | (data[[time]][rows] >= -slack & data[[time]][rows] <= tau + slack)], , drop = FALSE]
+    own <- data[rows[is.na(data[[time]][rows]) | (data[[time]][rows] >= -slack - 1e-9 & data[[time]][rows] <= tau + slack + 1e-9)], , drop = FALSE]
     low <- blq[match(rownames(own), rownames(data))]; t <- own[[time]]; y <- as.numeric(own[[conc]]); seen <- !is.na(t) & (low | !is.na(y))
     if (!any(seen)) { note("指定した投与間隔に濃度がないため、計算していません"); next }
     # A concentration that rises just after tau shows that the next dose had already been given.
@@ -82,7 +87,15 @@ web_steady_input <- function(data, specification, steady) {
     if (length(early) && !any(seen & t == 0)) { use <- early[which.max(t[early])]; note("投与の少し前の採血を、投与直前の濃度として使いました"); t[use] <- 0 }
     keep <- is.na(t) | t >= 0; own <- own[keep, , drop = FALSE]; t <- t[keep]; y <- y[keep]; low <- low[keep]; seen <- seen[keep]; own[[time]] <- t
     zero <- identical(specification$blq, "zero"); level <- ifelse(low, if (zero) 0 else NA_real_, y); quantified <- seen & !low & y > 0
-    start <- which(seen & t == 0); end <- which(seen & t >= tau - slack); end <- if (length(end)) end[which.min(abs(t[end] - tau))] else integer()
+    start <- which(seen & t == 0); end <- which(seen & t >= tau - slack - 1e-9); end <- if (length(end)) end[which.min(abs(t[end] - tau))] else integer()
+    # Say how much wider the window must be when a sample was only just missed.
+    wide <- data[rows, , drop = FALSE]; far <- wide[[time]]; far_y <- as.numeric(wide[[conc]]); ok <- !is.na(far) & (!is.na(far_y) | blq[rows])
+    widen <- function(where, gap) { gap <- gap[gap <= tau / 10]; if (length(gap)) { need <- ceiling(round(min(gap) * 100, 6)) / 100; if (need <= tau / 10) note(where, "の採血が許容幅の外にあります。使うには、許容幅を", format(need), " h以上にしてください") } }
+    if (!length(start)) widen("投与直前", -far[ok & far < -slack])
+    if (!length(end)) { top <- if (any(seen & !low)) y[seen & !low][which.max(t[seen & !low])] else Inf; widen("投与間隔の終わり", c(tau - far[ok & far < tau - slack], (far - tau)[ok & far > tau + slack & (is.na(far_y) | far_y <= top)])) }
+    # A fall and a second rise within the interval suggest that it spans another dose.
+    use <- which(quantified & t <= tau); use <- use[order(t[use])]; v <- y[use]
+    if (length(v) > 2L && any(cummax(v) >= 1.5 * v & rev(cummax(rev(v))) >= 1.5 * v)) note("投与間隔の途中で、濃度が下がってから再び上がっています。別の投与が含まれていないか、投与間隔と、解析する投与の時刻を確認してください")
     route <- if ("ROUTE" %in% names(own)) unique(as.character(own$ROUTE)) else NA_character_
     cmin <- if (any(seen & low) && !zero) list(NA_real_, "投与間隔の中にBLQがあるため、Cminを決められません") else
       if (!length(start) && !length(end)) list(NA_real_, "投与直前にも投与間隔の終わりにも採血がないため、Cminを決められません") else list(min(level[seen]), "")
@@ -95,11 +108,13 @@ web_steady_input <- function(data, specification, steady) {
       if (length(after) && (low[start] || (!is.na(level[after]) && y[start] < y[after]))) { own <- own[-start, , drop = FALSE]; t <- t[-start]; quantified <- quantified[-start]; seen <- seen[-start] } }
     # The last trough is usually drawn just before the next dose; its value is held to tau.
     last <- if (any(quantified)) max(t[quantified]) else NA_real_
-    held <- is.finite(last) && last < tau && last >= tau - slack && !any(seen & t > last)
+    held <- is.finite(last) && last < tau && last >= tau - slack - 1e-9 && !any(seen & t > last)
     if (held) { add <- own[which(quantified & t == last)[1L], , drop = FALSE]; add[[time]] <- tau; own <- rbind(own, add) }
+    filled <- fill && !length(start) && !identical(route, "INTRAVENOUS BOLUS") && length(end) == 1L && quantified[end]
+    if (filled) { add <- own[end, , drop = FALSE]; add[[time]] <- 0; own <- rbind(add, own); note("投与直前の採血がないため、投与間隔の終わりの濃度で代用しました") }
     dose <- web_steady_dose(own, steady$dose_column, route)
     for (text in c(cmin[[2L]], dose$reason)) if (nzchar(text)) note(text)
-    kept[[length(kept) + 1L]] <- own; profiles[[length(profiles) + 1L]] <- list(key = unlist(group$identities[rows[1L], ], use.names = FALSE), cmin = cmin, dose = dose, held = held)
+    kept[[length(kept) + 1L]] <- own; profiles[[length(profiles) + 1L]] <- list(key = unlist(group$identities[rows[1L], ], use.names = FALSE), cmin = cmin, dose = dose, added = held + filled)
   }
   pk_assert(length(kept) > 0L, "指定した投与間隔に濃度がありません。投与間隔と、解析する投与の時刻を確認してください。")
   data <- do.call(rbind, kept); rownames(data) <- NULL
@@ -122,7 +137,7 @@ web_steady_values <- function(d, ready) {
     rows <- d[own == paste(p$key, collapse = "\r"), , drop = FALSE]; get <- function(code) rows$AVAL[rows$PARAMCD == code]; why <- function(code) { x <- rows$NCA_EXCLUDE[rows$PARAMCD == code]; if (is.na(x)) "" else x }
     area <- get("AUCINT"); top <- get("CMAX"); unit <- rows$AVALU[rows$PARAMCD == "CMAX"]; no_area <- why("AUCINT")
     cmin <- if (is.na(top)) list(NA_real_, why("CMAX")) else p$cmin
-    if (p$held) rows$N_INPUT <- rows$N_INPUT - 1L # the held value is not a sample
+    rows$N_INPUT <- rows$N_INPUT - as.integer(p$added) # held or substituted values are not samples
     rows <- rows[rows$PARAMCD != "AUCLST", , drop = FALSE]; auc <- rows$PARAMCD == "AUCINT"; rows$PARAMCD[auc] <- "AUCTAU"; rows$PARAM[auc] <- "AUC Over Dosing Interval"
     add <- function(code, label, value, unit, reason) { x <- rows[1L, , drop = FALSE]; x$PARAMCD <- code; x$PARAM <- label; x$AVAL <- value; x$AVALU <- unit
       x$PARAM_STATUS <- if (is.na(value)) "not_calculable" else "calculated"; x$NCA_EXCLUDE <- if (is.na(value)) reason else NA_character_; if ("POLICY_ASSIGNED" %in% names(x)) x$POLICY_ASSIGNED <- FALSE; x }
