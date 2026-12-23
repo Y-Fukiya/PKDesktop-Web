@@ -102,8 +102,13 @@ export function normalise(file, map) {
   const spread = (values, empty, label) => { const seen = new Map(); for (const i of all) if (!empty(values[i])) { const k = event(i); if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(values[i]); }
     const many = [...seen].filter(([, s]) => s.size > 1); if (many.length) errors.push(`${label}が途中で変わる被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。${map.steady ? "同じ量を続けている期間だけのファイルにするか、投与期を割り当ててください。" : "1回投与のデータか、投与期の割り当てを確認してください。"}`);
     return all.map(i => { const s = seen.get(event(i)); return s ? [...s][0] : null; }); };
-  if (map.skip && map.dose) { const amount = of(map.dose).map(number); out.doses = [...new Set([...skipped].filter(i => amount[i] > 0 && hours[i] !== null && !Number.isNaN(hours[i])).map(i => hours[i]))].sort((a, b) => a - b); }
-  if (map.skip && map.dose && !map.steady) { const count = new Map(), amount = of(map.dose).map(number); for (const i of skipped) if (amount[i] > 0) count.set(event(i), (count.get(event(i)) ?? 0) + 1); const many = [...count].filter(([, n]) => n > 1); if (many.length) errors.push(`投与の行が2行以上ある被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。反復投与の定常状態なら、下の「投与のしかた」で選んでください。`); }
+  // A skipped row is a dose only if EVID says so, or if the amount stands on such rows alone; MDV rows often repeat it.
+  const given = new Map();
+  if (map.skip && map.dose) { const amount = of(map.dose).map(number), evid = /EVID/i.test(map.skip), extra = n => { const i = file.names.findIndex(x => x.toUpperCase() === n); return i < 0 ? null : file.columns[i].map(number); }, more = extra("ADDL"), gap = extra("II");
+    if (evid || used.every(i => !(amount[i] > 0))) for (const i of skipped) if (amount[i] > 0 && (!evid || [1, 4].includes(number(of(map.skip)[i])))) { const k = event(i); if (!given.has(k)) given.set(k, []); given.get(k).push(hours[i]);
+      if (more?.[i] > 0 && gap?.[i] > 0 && hours[i] !== null) for (let n = 1; n <= Math.min(more[i], 5000); n++) given.get(k).push(hours[i] + n * gap[i] * factor); } }
+  out.given = [...given].map(([k, t]) => ({ id: JSON.parse(k)[0], times: t.filter(h => h !== null && !Number.isNaN(h)).sort((a, b) => a - b) })).filter(e => e.times.length);
+  if (map.skip && map.dose && !map.steady) { const many = [...given].filter(([, t]) => t.length > 1); if (many.length) errors.push(`投与の行が2行以上ある被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。反復投与の定常状態なら、下の「投与のしかた」で選んでください。`); }
   if (map.dose) { const amount = of(map.dose).map(number), odd = all.filter(i => Number.isNaN(amount[i])), units = map.dose_unit ? of(map.dose_unit).map(text) : all.map(() => map.dose_unit_text.trim());
     const kinds = [...new Set(units.filter(Boolean))], usable = kinds.length && kinds.every(u => /^(g|mg|[uµμ]g|mcg|ng)$/i.test(u));
     if (odd.length) errors.push(`投与量（${map.dose}）に数値でない値${listed(odd.map(i => text(of(map.dose)[i])))}があります。`);
@@ -121,6 +126,7 @@ export function normalise(file, map) {
   file.names.forEach((n, j) => { if (mapped.has(n) && taken.has(n.toUpperCase())) return; let name = n; while (taken.has(name.toUpperCase())) name += "_ORIG"; taken.add(name.toUpperCase());
     const c = file.columns[j], n2 = c.map(number), numeric = n2.some(v => v !== null) && !n2.some(Number.isNaN) && !c.some(v => typeof v === "string" && /^[+-]?0\d/.test(v.trim())); add(name, numeric ? n2 : c.map(v => v === null ? null : String(v))); });
 
+  out.hours = used.map(i => hours[i]).filter(h => h !== null && !Number.isNaN(h));
   // What the calculation will meet, said before it runs.
   const profiles = new Map(); for (const i of used) { const k = key(i); if (!profiles.has(k)) profiles.set(k, []); profiles.get(k).push(i); }
   const pairs = []; for (const list of profiles.values()) { const at = new Map(); for (const i of list) if (hours[i] !== null && (conc[i] !== null || below.has(i))) { if (at.has(hours[i])) pairs.push([at.get(hours[i]), i]); else at.set(hours[i], i); } }
@@ -138,4 +144,21 @@ export function normalise(file, map) {
   out.table = { names, columns, types: columns.map(c => typeof c.find(v => v !== null) === "number" ? "number" : "text") };
   ["TIME_H", "CONC"].forEach(n => { out.table.types[names.indexOf(n)] = "number"; });
   return out;
+}
+
+// Dose rows tell the interval and the dose times, so a wrong entry can be stopped before it gives a plausible number.
+export function suggestInterval(given, hours) {
+  const count = list => { const m = new Map(); for (const v of list) { const k = Number(v.toFixed(1)); m.set(k, (m.get(k) ?? 0) + 1); } return m; }, best = m => [...m].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
+  const tau = best(count(given.flatMap(e => e.times.slice(1).map((t, i) => t - e.times[i])).filter(g => g > 0))); if (!tau) return null;
+  const times = [...count(given.flatMap(e => e.times)).keys()].sort((a, b) => a - b), at = best(new Map(times.map(t => [t, hours.filter(h => h >= t && h <= t + tau * 1.1).length])));
+  return { tau, at, times };
+}
+export function intervalProblem(given, ids, { tau, at }) {
+  const near = tau / 10 + 1e-9, off = [], gaps = [], few = list => listed([...new Set(list.map(x => x.id))]);
+  for (const e of given) { if (!ids.has(e.id)) continue; const here = e.times.reduce((a, b) => Math.abs(b - at) < Math.abs(a - at) ? b : a), i = e.times.indexOf(here);
+    if (Math.abs(here - at) > near) { off.push({ id: e.id, here }); continue; }
+    const gap = i + 1 < e.times.length ? e.times.slice(i + 1).find(t => t > here) - here : i > 0 ? here - e.times[i - 1] : tau; if (Math.abs(gap - tau) > near) gaps.push({ id: e.id, gap }); }
+  const show = v => Number(v.toPrecision(4));
+  if (off.length) return `「解析する投与の時刻」の${show(at)} hに、投与の行がありません（被験者${few(off)}、最も近い投与は${show(off[0].here)} h）。時刻を確かめてください。一部の被験者だけなら、SQLで除けます。`;
+  return gaps.length ? `投与の行では、${show(at)} hの投与の間隔は${show(gaps[0].gap)} hです（被験者${few(gaps)}）。投与間隔の${show(tau)} hを確かめてください。一部の被験者だけなら、SQLで除けます。` : "";
 }
