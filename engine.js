@@ -22,6 +22,13 @@ export async function startDuck(tables) {
   await connection.query("SET enable_external_access = false");
   return (await connection.query("SELECT version() AS v")).toArray()[0].v;
 }
+// File access is already off, so the person's table goes in as plain values.
+export async function loadTable(name, table) {
+  const cell = v => v === null || v === undefined || Number.isNaN(v) ? "NULL" : `'${String(v).replaceAll("\0", "").replaceAll("'", "''")}'`, id = n => `"${n.replaceAll('"', '""')}"`;
+  await connection.query(`CREATE OR REPLACE TABLE pk_next (${table.names.map((n, i) => `${id(n)} ${sqlType[table.types[i]]}`).join(", ")})`);
+  for (let i = 0; i < table.columns[0].length; i += 500) { const rows = []; for (let r = i; r < Math.min(i + 500, table.columns[0].length); r++) rows.push(`(${table.columns.map(c => cell(c[r])).join(",")})`); await connection.query(`INSERT INTO pk_next VALUES ${rows.join(",")}`); }
+  await connection.query(`CREATE OR REPLACE TABLE ${name} AS SELECT * FROM pk_next`); await connection.query("DROP TABLE pk_next");
+}
 export const openTable = name => connection.query(`CREATE OR REPLACE VIEW data AS SELECT * FROM ${name}`);
 export async function runSql(text) {
   const statement = text.trim().replace(/[;\s]+$/, "");
@@ -47,6 +54,17 @@ export async function startR(progress) {
   }
   await webR.evalRVoid('setwd("/home/web_user/pk"); suppressPackageStartupMessages(library(PKNCA)); core <- new.env(parent = globalenv()); sys.source("nca_core.R", core); sys.source("web_api.R", core)');
   return { R: await webR.evalRString("as.character(getRversion())"), PKNCA: await webR.evalRString('as.character(packageVersion("PKNCA"))') };
+}
+// SAS files are read by the same R package as the local app; it is fetched only when needed.
+let haven;
+export async function readSas(bytes, kind) {
+  haven ??= webR.installPackages(["haven"], { quiet: true }).then(() => webR.evalRString('as.character(packageVersion("haven"))')).catch(e => { haven = null; throw new Error("SASファイルを読む部品を準備できません。通信を確かめてください。"); });
+  const version = await haven, path = `/tmp/pk_input.${kind}`, shelter = await new webR.Shelter();
+  try {
+    await webR.FS.writeFile(path, bytes);
+    const out = await (await shelter.evalR("core$web_sas(path, kind)", { env: { path, kind }, captureStreams: false })).toJs(), part = n => out.values[out.names.indexOf(n)];
+    return { version, labels: part("labels").values, ...fromR(part("data")) };
+  } finally { await webR.FS.unlink(path).catch(() => {}); await shelter.purge(); }
 }
 const fromR = frame => ({ names: frame.names, types: frame.values.map(v => ["double", "integer"].includes(v.type) ? "number" : v.type === "logical" ? "logical" : "text"),
   columns: frame.values.map(v => v.values.map(x => typeof x === "number" && Number.isNaN(x) ? null : x)) });

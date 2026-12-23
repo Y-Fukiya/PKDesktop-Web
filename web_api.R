@@ -19,7 +19,8 @@ web_nca <- function(data, specification, auc_to = NULL) {
   overall <- do.call(rbind, lapply(strata, function(part) do.call(rbind, lapply(unique(part$PARAMCD), function(code) {
     rows <- part[part$PARAMCD == code, , drop = FALSE]
     summary <- desktop_explore_summary(rows, id = s$id, overall = TRUE)[1L, ]
-    cbind(as.data.frame(lapply(rows[1L, by, drop = FALSE], as.character), check.names = FALSE, optional = TRUE), data.frame(PARAMCD = code, UNIT = rows$AVALU[1L]), summary[c("N", "平均", "SD", "算術CV%", "幾何平均", "幾何CV%", "中央値", "最小", "最大")])
+    first <- rows[1L, by, drop = FALSE]; first[] <- lapply(first, as.character); rownames(first) <- NULL # still one row without groups
+    cbind(first, data.frame(PARAMCD = code, UNIT = rows$AVALU[1L]), summary[c("N", "平均", "SD", "算術CV%", "幾何平均", "幾何CV%", "中央値", "最小", "最大")])
   }))))
   rownames(overall) <- NULL
   # The local app's own wording; the leading "ID=... / ..." becomes its own column.
@@ -49,6 +50,24 @@ web_nca <- function(data, specification, auc_to = NULL) {
   list(data = d, terminal = terminal, between = between, summary = overall, notes = notes,
     gaps = data.frame(ID = vapply(before$end_gaps, `[[`, "", "label"), BEFORE = vapply(before$end_gaps, function(x) as.numeric(x$before), 0), AFTER = vapply(before$end_gaps, function(x) as.numeric(x$after), 0)),
     counts = data.frame(PROFILES = as.integer(before$profiles), IV_C0 = as.integer(before$iv_c0)))
+}
+# One SAS table as plain text and numbers. Dates and times become text; the page asks for elapsed hours.
+web_sas <- function(path, kind) {
+  if (kind == "xpt") {
+    raw <- readBin(path, "raw", file.size(path)); raw[raw == as.raw(0L)] <- as.raw(32L)
+    members <- length(gregexpr("HEADER RECORD[*]{7}MEMB(ER |V8 )", rawToChar(raw), useBytes = TRUE, perl = TRUE)[[1L]])
+    pk_assert(members <= 1L, "このXPTファイルには表が2つ以上あります。表が1つのファイルにしてください。")
+  }
+  data <- if (kind == "xpt") haven::read_xpt(path, .name_repair = "minimal") else haven::read_sas(path, .name_repair = "minimal")
+  labels <- vapply(data, function(x) { y <- attr(x, "label", exact = TRUE); if (is.null(y)) "" else as.character(y)[1L] }, "", USE.NAMES = FALSE)
+  readable <- function(x) { bad <- !is.na(x) & !validUTF8(x); if (any(bad)) x[bad] <- iconv(x[bad], "CP932", "UTF-8", sub = "?"); x }
+  plain <- lapply(data, function(x) {
+    if (inherits(x, "POSIXct")) return(format(x, "%Y-%m-%dT%H:%M:%S", tz = "UTC"))
+    if (inherits(x, "Date")) return(format(x, "%Y-%m-%d"))
+    if (inherits(x, "difftime")) return(ifelse(is.na(x), NA_character_, format(as.POSIXct(as.numeric(x, units = "secs"), origin = "1970-01-01", tz = "UTC"), "%H:%M:%S")))
+    if (is.numeric(x)) return(as.numeric(x))
+    x <- readable(as.character(x)); x[!is.na(x) & trimws(x) == ""] <- NA_character_; x })
+  list(data = as.data.frame(plain, check.names = FALSE, optional = TRUE, stringsAsFactors = FALSE), labels = readable(labels))
 }
 # rules: the conditions behind the values, repeated on every row so the file stands alone.
 web_csv <- function(data, terminal, rules = list()) {
