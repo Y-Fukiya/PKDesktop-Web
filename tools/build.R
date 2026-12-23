@@ -38,6 +38,7 @@ by_vein <- function(...) page(dose = list(amount_column = "DOSE_MG", unit_column
 off <- function(...) page(terminal_method = "none", ...)
 cases <- list(
   list(name = "経口：初期条件", data = "oral", spec = by_mouth()),
+  list(name = "経口：分ける項目なし", data = "oral", spec = by_mouth(groups = list())),
   list(name = "経口：線形台形", data = "oral", spec = by_mouth(auc_method = "linear")),
   list(name = "経口：終了24 h（許容幅なし）", data = "oral", spec = off(end = 24)),
   list(name = "経口：終了24 h・許容幅0.05 h・AUCINT", data = "oral", spec = off(end = 24, end_tolerance_h = 0.05, include_aucint = TRUE)),

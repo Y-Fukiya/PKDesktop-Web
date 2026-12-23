@@ -1,14 +1,18 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=5"></head>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data: https://cdn.jsdelivr.net https://webr.r-wasm.org https://repo.r-wasm.org; form-action 'none'">
+<title>PK Desktop Web</title><meta name="description" content="ブラウザの中だけで計算するNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=6"></head>
 <body>
-<header class="top"><div><h1>PK Desktop Web</h1><p>合成データで試すNCAのデモです。計算はすべてこのブラウザの中で行います。<a href="https://github.com/Y-Fukiya/PKDesktop-Web#readme" target="_blank" rel="noopener">計算方法と注意点</a></p></div>
+<header class="top"><div><h1>PK Desktop Web</h1><p>ブラウザで試すNCAのデモです。データの読み込みも計算も、すべてこのブラウザの中で行います。<a href="https://github.com/Y-Fukiya/PKDesktop-Web#readme" target="_blank" rel="noopener">計算方法と注意点</a></p></div>
 <p id="status" class="status" role="status">準備しています（初回は約50 MBを読み込みます）</p></header>
 <main>
 <form id="settings" class="side" onsubmit="return false">
   <section><h2><span>1</span>データ</h2>
     <p id="reset-note" class="hint" role="status" hidden>データに合わせて、NCAの条件を初期値に戻しました。</p>
     <div id="datasets" class="choices" role="radiogroup" aria-label="データ"></div>
+    <div class="row"><button type="button" id="open-file" class="second" disabled>ファイルを読み込む</button><button type="button" id="edit-map" class="plain" hidden>割り当てを変える</button><input id="file" type="file" accept=".csv,.tsv,.txt,.xpt,.sas7bdat" aria-label="読み込むファイル" hidden></div>
+    <p class="hint">CSV、XPT、SAS7BDAT（20 MBまで）。中身は外へ送らず、保存もしません。<strong>合成データか公開データで使い、個人や試験の実データは入れないでください。</strong></p>
+    <p id="file-note" role="status" hidden></p>
     <p id="sql-state" class="applied" role="status" hidden></p>
     <details id="sql-box"><summary>SQLで加工する（任意）</summary>
       <p class="hint">選んだデータは <code>data</code> です。ID、TIME_H、CONCの列を残してください。</p>
@@ -38,6 +42,13 @@
   <div class="run"><button type="button" id="run">NCAを実行</button><p id="run-note" class="hint" role="status"></p></div>
 </form>
 <div class="results">
+  <section id="map-section" hidden><div class="title"><h2 id="map-title" tabindex="-1">列の割り当て</h2><p id="map-file" class="hint"></p></div>
+    <p class="hint">列名から候補を選んであります。正しいか確かめてください。</p>
+    <div id="map-fields"></div>
+    <div id="map-report" aria-live="polite"></div>
+    <label class="check"><input type="checkbox" id="map-single">1回投与のデータで、時間は投与からの経過時間です</label>
+    <div class="row"><button type="button" id="map-apply">この割り当てで使う</button><button type="button" id="map-cancel" class="plain">やめる</button></div><p id="map-error" class="error" role="alert" hidden></p>
+    <details><summary>ファイルの先頭（5行）</summary><div id="map-preview" class="scroll"></div></details></section>
   <section id="chart-section"><div class="title"><h2>濃度推移</h2><div class="tools"><label id="stratum-box" class="inline" hidden>表示<select id="stratum"></select></label><label class="inline">強調する被験者<select id="subject"></select></label>
       <div class="segment" role="group" aria-label="縦軸の目盛"><button type="button" data-scale="linear" aria-pressed="true">線形</button><button type="button" data-scale="log" aria-pressed="false">対数</button></div></div></div>
     <div id="chart" class="chart"></div><p id="terminal-note" class="fit" hidden></p><p id="chart-note" class="hint"></p></section>
@@ -47,5 +58,5 @@
   <section><details><summary id="input-title">入力データ</summary><p id="input-note" class="hint" hidden></p><div id="input-table" class="scroll"></div></details></section>
   <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。</p>
     <button type="button" id="check" class="second" disabled>照合する</button> <span id="check-note" class="hint" role="status"></span><div id="check-table" class="scroll" hidden></div></details></section>
-  <p class="foot">人や試験の実データは使っていません。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
-</div></main><script type="module" src="app.js?v=5"></script></body></html>
+  <p class="foot">はじめから入っている3つのデータは合成データです。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
+</div></main><script type="module" src="app.js?v=6"></script></body></html>
