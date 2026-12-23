@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data: https://cdn.jsdelivr.net https://webr.r-wasm.org https://repo.r-wasm.org; form-action 'none'">
-<title>PK Desktop Web</title><meta name="description" content="ブラウザの中だけで計算するNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=6"></head>
+<title>PK Desktop Web</title><meta name="description" content="ブラウザの中だけで計算するNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=7"></head>
 <body>
 <header class="top"><div><h1>PK Desktop Web</h1><p>ブラウザで試すNCAのデモです。データの読み込みも計算も、すべてこのブラウザの中で行います。<a href="https://github.com/Y-Fukiya/PKDesktop-Web#readme" target="_blank" rel="noopener">計算方法と注意点</a></p></div>
 <p id="status" class="status" role="status">準備しています（初回は約50 MBを読み込みます）</p></header>
@@ -24,7 +24,12 @@
       <p id="sql-error" class="error" role="alert" hidden></p></details></section>
   <section><h2><span>2</span>NCAの条件</h2>
     <label>AUCの計算方法<select id="auc_method"><option value="lin up/log down">上昇は線形・下降は対数</option><option value="linear">すべて線形</option></select></label>
-    <label>解析区間の終了<select id="end_mode"><option value="last">各被験者の最終観測まで</option><option value="plus">最終観測まで＋指定時刻までのAUC</option><option value="fixed">指定した時刻で打ち切る</option></select></label>
+    <div id="steady-fields" hidden>
+      <div class="pair"><label>投与間隔（h）<input id="tau" type="number" min="0.1" step="any" value="" inputmode="decimal"></label>
+      <label>解析する投与の時刻（h）<input id="at" type="number" min="0" step="any" value="0" inputmode="decimal"></label></div>
+      <label>投与前採血の許容幅（h）<input id="slack" type="number" min="0" step="any" value="0.25" inputmode="decimal"></label>
+      <p class="hint">反復投与の定常状態として、1投与間隔だけを計算します。投与直前の採血は、許容幅の中なら投与時刻の濃度として使います。</p></div>
+    <label class="single">解析区間の終了<select id="end_mode"><option value="last">各被験者の最終観測まで</option><option value="plus">最終観測まで＋指定時刻までのAUC</option><option value="fixed">指定した時刻で打ち切る</option></select></label>
     <div id="end-fields" class="nested" hidden>
       <p id="end-note" class="hint"></p>
       <div class="pair"><label>時刻（h）<input id="end" type="number" min="0.1" step="any" value="24" inputmode="decimal"></label>
@@ -32,7 +37,7 @@
       <label class="check cut"><input id="aucint" type="checkbox">その時刻ちょうどまでのAUCも出す</label></div>
     <label>投与時の濃度（C0）がないとき<select id="c0_method"><option value="none">補完しない</option><option value="zero">0とする</option><option value="backextrap">最初の2点から逆外挿する</option></select></label><p id="c0-note" class="hint" hidden>投与後の最初の2点を通る直線（片対数）を0 hまで延ばしてC0を求めます。静注では投与直後が最も高いため、「0とする」は選べません。</p>
     <label>BLQ（定量下限未満）の扱い<select id="blq"><option value="exclude">除外する</option><option value="zero">すべて0とする</option></select></label>
-    <label class="check"><input id="terminal" type="checkbox" checked>終末相を計算する（t½、AUCinf）</label>
+    <label class="check single"><input id="terminal" type="checkbox" checked>終末相を計算する（t½、AUCinf）</label>
     <details id="terminal-box"><summary>終末相の採用基準</summary>
       <label>R²の下限<input id="r2" type="number" min="0" max="1" step="any" value="0.9" inputmode="decimal"></label>
       <label>区間幅（半減期の何倍以上）<input id="span" type="number" min="0" step="any" value="2" inputmode="decimal"></label>
@@ -46,7 +51,11 @@
     <p class="hint">列名から候補を選んであります。正しいか確かめてください。</p>
     <div id="map-fields"></div>
     <div id="map-report" aria-live="polite"></div>
-    <label class="check"><input type="checkbox" id="map-single">1回投与のデータで、時間は投与からの経過時間です</label>
+    <fieldset class="kinds"><legend>投与のしかた（確かめて選んでください）</legend>
+      <label class="check"><input type="radio" name="map-kind" value="single">1回投与のデータで、時間は投与からの経過時間です</label>
+      <label class="check"><input type="radio" name="map-kind" value="steady">反復投与の定常状態のデータです（同じ量を同じ間隔で投与）</label>
+      <div id="map-steady" hidden><div class="pair"><label>投与間隔（h）<input id="map-tau" type="number" min="0.1" step="any" inputmode="decimal"></label><label>解析する投与の時刻（h）<input id="map-at" type="number" min="0" step="any" value="0" inputmode="decimal"></label></div>
+        <p class="hint">時刻は、ファイルの時間の列と同じ起点で入れます。時間が解析する投与からの経過時間なら0です。<span id="map-doses"></span></p></div></fieldset>
     <div class="row"><button type="button" id="map-apply">この割り当てで使う</button><button type="button" id="map-cancel" class="plain">やめる</button></div><p id="map-error" class="error" role="alert" hidden></p>
     <details><summary>ファイルの先頭（5行）</summary><div id="map-preview" class="scroll"></div></details></section>
   <section id="chart-section"><div class="title"><h2>濃度推移</h2><div class="tools"><label id="stratum-box" class="inline" hidden>表示<select id="stratum"></select></label><label class="inline">強調する被験者<select id="subject"></select></label>
@@ -56,7 +65,7 @@
     <p id="stale" class="notice" role="status" hidden>データか条件が変わりました。「NCAを実行」を押すと更新されます。</p>
     <div id="nca-body"><p class="empty">条件を選んで「NCAを実行」を押してください。</p></div></section>
   <section><details><summary id="input-title">入力データ</summary><p id="input-note" class="hint" hidden></p><div id="input-table" class="scroll"></div></details></section>
-  <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。</p>
+  <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。ローカル版にない反復投与の項目は、ブラウザの外のRで計算した値と比べます。</p>
     <button type="button" id="check" class="second" disabled>照合する</button> <span id="check-note" class="hint" role="status"></span><div id="check-table" class="scroll" hidden></div></details></section>
-  <p class="foot">はじめから入っている3つのデータは合成データです。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
-</div></main><script type="module" src="app.js?v=6"></script></body></html>
+  <p class="foot">はじめから入っている4つのデータは合成データです。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
+</div></main><script type="module" src="app.js?v=7"></script></body></html>

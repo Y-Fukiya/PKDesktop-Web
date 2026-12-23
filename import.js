@@ -100,9 +100,10 @@ export function normalise(file, map) {
 
   // One value per subject and period; blank or zero on sampling rows is filled from the dose row.
   const spread = (values, empty, label) => { const seen = new Map(); for (const i of all) if (!empty(values[i])) { const k = event(i); if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(values[i]); }
-    const many = [...seen].filter(([, s]) => s.size > 1); if (many.length) errors.push(`${label}が途中で変わる被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。1回投与のデータか、投与期の割り当てを確認してください。`);
+    const many = [...seen].filter(([, s]) => s.size > 1); if (many.length) errors.push(`${label}が途中で変わる被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。${map.steady ? "同じ量を続けている期間だけのファイルにするか、投与期を割り当ててください。" : "1回投与のデータか、投与期の割り当てを確認してください。"}`);
     return all.map(i => { const s = seen.get(event(i)); return s ? [...s][0] : null; }); };
-  if (map.skip && map.dose) { const count = new Map(), amount = of(map.dose).map(number); for (const i of skipped) if (amount[i] > 0) count.set(event(i), (count.get(event(i)) ?? 0) + 1); const many = [...count].filter(([, n]) => n > 1); if (many.length) errors.push(`投与の行が2行以上ある被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。このデモは1回投与だけを計算します。`); }
+  if (map.skip && map.dose) { const amount = of(map.dose).map(number); out.doses = [...new Set([...skipped].filter(i => amount[i] > 0 && hours[i] !== null && !Number.isNaN(hours[i])).map(i => hours[i]))].sort((a, b) => a - b); }
+  if (map.skip && map.dose && !map.steady) { const count = new Map(), amount = of(map.dose).map(number); for (const i of skipped) if (amount[i] > 0) count.set(event(i), (count.get(event(i)) ?? 0) + 1); const many = [...count].filter(([, n]) => n > 1); if (many.length) errors.push(`投与の行が2行以上ある被験者がいます（${listed(many.map(([k]) => JSON.parse(k)[0]))}）。反復投与の定常状態なら、下の「投与のしかた」で選んでください。`); }
   if (map.dose) { const amount = of(map.dose).map(number), odd = all.filter(i => Number.isNaN(amount[i])), units = map.dose_unit ? of(map.dose_unit).map(text) : all.map(() => map.dose_unit_text.trim());
     const kinds = [...new Set(units.filter(Boolean))], usable = kinds.length && kinds.every(u => /^(g|mg|[uµμ]g|mcg|ng)$/i.test(u));
     if (odd.length) errors.push(`投与量（${map.dose}）に数値でない値${listed(odd.map(i => text(of(map.dose)[i])))}があります。`);

@@ -1,13 +1,14 @@
-import { startDuck, openTable, runSql, startR, runNca, loadTable, readSas } from "./engine.js?v=6";
-import { draw, short } from "./chart.js?v=6";
-import { decode, parseCsv, checked, guess, normalise, routeOf, ROUTES, MAX_BYTES, CANONICAL } from "./import.js?v=6";
+import { startDuck, openTable, runSql, startR, runNca, loadTable, readSas } from "./engine.js?v=7";
+import { draw, short } from "./chart.js?v=7";
+import { decode, parseCsv, checked, guess, normalise, routeOf, ROUTES, MAX_BYTES, CANONICAL } from "./import.js?v=7";
 const $ = id => document.getElementById(id), all = q => [...document.querySelectorAll(q)];
 const DATA = {
   oral: ["経口・単回投与", "12例、100 mg、48 hまで"],
+  steady: ["経口・反復投与（定常状態）", "10例、100 mgを12時間ごと。7日目の1投与間隔"],
   lowdose: ["経口・低用量（BLQと欠測あり）", "8例、5 mg。全点BLQの例、時刻・濃度の欠測を含む"],
   iv: ["静注ボーラス", "6例、50 mg。投与直後（0 h）の採血なし"] };
-const NAME = { CMAX: "Cmax", TMAX: "Tmax", AUCLST: "AUClast", AUCINT: "AUCINT", LAMZ: "λz", LAMZHL: "t½", AUCIFO: "AUCinf", AUCPEO: "外挿率", CLFO: "CL/F", VZFO: "Vz/F", C0: "C0", AUCPBEO: "逆外挿率", CLO: "CL", VZO: "Vz" };
-const ORDER = ["CMAX", "TMAX", "C0", "AUCLST", "AUCINT", "LAMZHL", "AUCIFO", "AUCPEO", "AUCPBEO", "CLFO", "VZFO", "CLO", "VZO", "LAMZ"];
+const NAME = { CMAX: "Cmax", TMAX: "Tmax", AUCLST: "AUClast", AUCINT: "AUCINT", LAMZ: "λz", LAMZHL: "t½", AUCIFO: "AUCinf", AUCPEO: "外挿率", CLFO: "CL/F", VZFO: "Vz/F", C0: "C0", AUCPBEO: "逆外挿率", CLO: "CL", VZO: "Vz", AUCTAU: "AUCtau", CMIN: "Cmin", CAVG: "Cavg", FLUCP: "変動率", CLFTAU: "CL/F", CLTAU: "CL" };
+const ORDER = ["CMAX", "TMAX", "CMIN", "C0", "AUCTAU", "CAVG", "FLUCP", "CLFTAU", "CLTAU", "AUCLST", "AUCINT", "LAMZHL", "AUCIFO", "AUCPEO", "AUCPBEO", "CLFO", "VZFO", "CLO", "VZO", "LAMZ"];
 const GROUPS = { STUDYID: "試験", PERIOD: "投与期", ANALYTE: "測定対象" };
 const DEFAULT_SQL = "SELECT *\nFROM data\nORDER BY ID, TIME_H";
 const state = { c0: "none", mine: null, vary: [], stratum: "", keys: new Map(), dataset: "oral", sql: DEFAULT_SQL, input: null, result: null, key: "", scale: "linear", chosen: "", busy: false };
@@ -26,6 +27,10 @@ function problem(t) {
 }
 const routes = () => new Set(column(state.input, "ROUTE") ?? []), onlyRoute = v => { const r = routes(); return r.size === 1 && r.has(v); };
 const number = id => { const e = $(id); if (e.value === "" || !e.checkValidity()) { e.closest("details")?.setAttribute("open", ""); e.focus(); throw new Error(`「${e.closest("label").firstChild.textContent.trim()}」に正しい数値を入れてください。`); } return Number(e.value); };
+// Whether the data are from one dose or from steady state belongs to the data, not to the conditions.
+const isSteady = () => state.dataset === "steady" || (state.dataset === "mine" && Boolean(state.mine?.map.steady));
+const doseColumn = () => [state.dataset === "mine" ? "DOSE" : "DOSE_MG"].find(n => state.input.names.includes(n));
+const steadyOf = () => isSteady() ? { tau: number("tau"), at: number("at"), tolerance: number("slack"), dose_column: doseColumn() ?? null } : null;
 const aucTo = () => $("end_mode").value === "plus" ? number("end") : null;
 
 // The conditions sent to the local calculation. tools/build.R keeps the same defaults for its reference answers.
@@ -34,15 +39,16 @@ function specification() {
     unit_column: state.input.names.includes("UNIT") ? "UNIT" : "", blq_column: state.input.names.includes("BLQ") ? "BLQ" : "", blq: $("blq").value, all_blq_policy: "missing", start: 0, end: null,
     c0_method: $("c0_method").value, auc_method: $("auc_method").value, terminal_method: "none", dosing_context: "single", dose_history_confirmed: true,
     terminal_min_r_squared: .9, terminal_min_span_ratio: 2, aucinf_max_extrap_pct: 20, terminal_qc_action: "withhold" };
+  if (isSteady()) return { ...s, dosing_context: "ongoing" };
   if ($("terminal").checked) Object.assign(s, { terminal_method: "auto", terminal_min_r_squared: number("r2"), terminal_min_span_ratio: number("span"), aucinf_max_extrap_pct: number("extrap") });
   // CL/F and Vz/F need an actual extravascular dose, CL and Vz an intravenous one.
-  const amount = [state.dataset === "mine" ? "DOSE" : "DOSE_MG"].find(n => state.input.names.includes(n)), outside = ["ORAL", "EXTRAVASCULAR"].find(onlyRoute);
+  const amount = doseColumn(), outside = ["ORAL", "EXTRAVASCULAR"].find(onlyRoute);
   if ($("terminal").checked && amount && state.input.names.includes("DOSE_UNIT") && (outside || onlyRoute("INTRAVENOUS BOLUS")))
     Object.assign(s, { dose: { amount_column: amount, unit_column: "DOSE_UNIT", basis: "absolute", meaning: "actual_administered", reference: "declared_profile", route_column: "ROUTE", extravascular_values: outside ? [outside] : [] }, derived_parameters: outside ? ["CLFO", "VZFO"] : ["CLO", "VZO"] });
   if ($("end_mode").value === "fixed") { s.end = number("end"); const t = number("tolerance"); if (t > 0) s.end_tolerance_h = t; if ($("aucint").checked) s.include_aucint = true; }
   return s;
 }
-window.pkSpecification = specification; window.pkAucTo = aucTo;
+window.pkSpecification = specification; window.pkAucTo = aucTo; window.pkSteady = steadyOf;
 const currentKey = () => JSON.stringify([state.dataset, state.dataset === "mine" ? state.mine.version : 0, state.sql, ...all("#settings section:nth-of-type(2) :is(select,input)").map(e => e.type === "checkbox" ? e.checked : e.value)]);
 
 function table(host, heads, rows, options = {}) {
@@ -65,11 +71,12 @@ function paintChart() {
   const points = id.map((v, i) => ({ id: v, key: profileOf(t, i), s: stratumOf(t, i), t: time[i], c: conc[i], blq: blq?.[i] === "Y" })).filter(p => p.s === state.stratum);
   const end = $("end_mode").value !== "last" ? Number($("end").value) : 0;
   const fit = state.chosen && state.result && !state.old ? terminalOf(state.chosen) : null;
-  $("terminal-note").hidden = !state.result || state.old; $("terminal-note").textContent = state.chosen && !$("terminal-note").hidden ? reasoning(state.chosen) : "被験者を選ぶと、終末相の根拠を表示します。";
+  $("terminal-note").hidden = !state.result || state.old; $("terminal-note").textContent = state.chosen && !$("terminal-note").hidden ? reasoning(state.chosen) : state.result?.steady ? "被験者を選ぶと、主な値を表示します。" : "被験者を選ぶと、終末相の根拠を表示します。";
+  const tau = isSteady() ? Number($("tau").value) : 0, at = Number($("at").value), span = tau > 0 ? { from: at, to: at + tau } : null;
   const starts = state.result && !state.old ? startsOf().filter(s => points.some(p => p.key === s.key)) : [];
-  const { hidden } = draw($("chart"), points, { log: state.scale === "log", chosen: state.chosen, end, starts, partial: $("end_mode").value === "plus", tall: innerHeight >= 850, unit: unit?.find(Boolean) ?? "", fit: fit?.points ? { ...fit, points: new Set(points.filter(p => p.key === state.chosen && p.c > 0 && p.t >= fit.start && p.t <= fit.end).map(p => p.t)) } : null, onPick: key => pick(key) });
+  const { hidden } = draw($("chart"), points, { log: state.scale === "log", chosen: state.chosen, end, starts, span, partial: $("end_mode").value === "plus", tall: innerHeight >= 850, unit: unit?.find(Boolean) ?? "", fit: fit?.points ? { ...fit, points: new Set(points.filter(p => p.key === state.chosen && p.c > 0 && p.t >= fit.start && p.t <= fit.end).map(p => p.t)) } : null, onPick: key => pick(key) });
   const count = points.some(p => p.blq);
-  $("chart-note").textContent = [fit?.points ? (state.scale === "log" ? "破線と白丸は、終末相の回帰直線と使った点です。" : "「対数」にすると、終末相の回帰直線を表示します。") : $("terminal-note").hidden ? "線は被験者1例ずつです。線を選ぶと強調します。" : "", starts.some(s => s.key === state.chosen) ? "0 hの白丸と点線は、逆外挿したC0です。" : "", hidden ? `${hidden}点は表示していません（${[count && "BLQ", points.some(p => p.t === null) && "時刻の欠測", points.some(p => p.c === null && !p.blq) && "濃度の欠測", state.scale === "log" && points.some(p => p.c === 0) && "対数で表せない0"].filter(Boolean).join("、")}）。` : ""].join("");
+  $("chart-note").textContent = [span ? `背景に色を付けた範囲（${short(span.from)}〜${short(span.to)} h）が、解析する投与間隔です。` : "", fit?.points ? (state.scale === "log" ? "破線と白丸は、終末相の回帰直線と使った点です。" : "「対数」にすると、終末相の回帰直線を表示します。") : $("terminal-note").hidden ? "線は被験者1例ずつです。線を選ぶと強調します。" : "", starts.some(s => s.key === state.chosen) ? `${short(span?.from ?? 0)} hの白丸と点線は、逆外挿したC0です。` : "", hidden ? `${hidden}点は表示していません（${[count && "BLQ", points.some(p => p.t === null) && "時刻の欠測", points.some(p => p.c === null && !p.blq) && "濃度の欠測", state.scale === "log" && points.some(p => p.c === 0) && "対数で表せない0"].filter(Boolean).join("、")}）。` : ""].join("");
 }
 // Back-extrapolated starting values, one per profile that has one.
 function startsOf() {
@@ -77,8 +84,9 @@ function startsOf() {
   const value = (key, code) => column(d, "AVAL")[column(d, "PARAMCD").findIndex((c, i) => c === code && profileOf(d, i) === key)] ?? null;
   return column(t, "C0_SLOPE").map((slope, i) => { const key = profileOf(t, i); return { key, slope, from: column(t, "C0_FROM_H")[i], to: column(t, "C0_TO_H")[i], value: slope === null ? null : value(key, "C0"), share: value(key, "AUCPBEO"), unit: column(d, "AVALU")[column(d, "PARAMCD").indexOf("C0")] }; }).filter(s => s.value !== null);
 }
+const valuesOf = id => { const d = state.result.data, [codes, values, units] = ["PARAMCD", "AVAL", "AVALU"].map(n => column(d, n)); return `${id}：` + ["CMAX", "CMIN", "AUCTAU"].map(c => { const i = codes.findIndex((p, k) => p === c && profileOf(d, k) === id); return i < 0 ? "" : `${NAME[c]} ${values[i] === null ? "—" : `${short(values[i])} ${units[i]}`}`; }).filter(Boolean).join("、"); };
 function reasoning(id) {
-  const s = startsOf().find(s => s.key === id), text = terminalOf(id)?.text ?? `${id}の終末相は計算していません。`;
+  const s = startsOf().find(s => s.key === id), text = state.result.steady ? valuesOf(id) : terminalOf(id)?.text ?? `${id}の終末相は計算していません。`;
   return s ? `${text}${text.endsWith("。") ? "" : "。"}C0：${short(s.from)}〜${short(s.to)} hの2点から逆外挿して${short(s.value)} ${s.unit}${s.share === null ? "" : `（逆外挿した部分はAUCinfの${short(s.share)}%）`}` : text;
 }
 function terminalOf(id) {
@@ -126,7 +134,7 @@ async function applySql(text) {
 }
 // Which starting values make sense follows from the route in the data, also after SQL has narrowed it.
 function limitC0() {
-  const bolus = onlyRoute("INTRAVENOUS BOLUS"), select = $("c0_method"); select.options[1].disabled = routes().has("INTRAVENOUS BOLUS"); select.options[2].disabled = !bolus;
+  const bolus = onlyRoute("INTRAVENOUS BOLUS"), select = $("c0_method"); select.options[1].disabled = isSteady() || routes().has("INTRAVENOUS BOLUS"); select.options[2].disabled = !bolus;
   $("c0-note").hidden = !bolus; state.c0 = bolus ? "backextrap" : "none"; if (select.selectedOptions[0].disabled) select.value = state.c0;
 }
 const untouched = () => conditions().every(e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.id === "c0_method" ? e.value === state.c0 : e.tagName === "SELECT" ? e.selectedIndex === 0 : e.value === e.defaultValue);
@@ -138,7 +146,7 @@ function resetConditions() {
 }
 async function choose(name) {
   const same = untouched();
-  state.dataset = name; state.sql = DEFAULT_SQL; $("sql").value = DEFAULT_SQL; $("sql-error").hidden = true; await openTable(name); await loadInput(); resetConditions(); $("reset-note").hidden = same; }
+  state.dataset = name; state.sql = DEFAULT_SQL; $("sql").value = DEFAULT_SQL; $("sql-error").hidden = true; await openTable(name); $("tau").defaultValue = name === "steady" ? "12" : name === "mine" ? state.mine.map.tau ?? "" : ""; $("at").defaultValue = name === "mine" ? state.mine.map.at ?? "0" : "0"; await loadInput(); resetConditions(); $("reset-note").hidden = same; }
 
 function hintScroll(box) { if (box.scrollWidth <= box.clientWidth + 1) return; const p = document.createElement("p"); p.className = "hint"; p.textContent = "右へスクロールすると、残りの項目が見られます。"; box.before(p); }
 function paintResult(r) {
@@ -158,11 +166,11 @@ function paintResult(r) {
   const middle = column(r.between, "ID"), zeroed = middle.length > 0 && r.spec.blq === "zero", points = notes.size + (zeroed ? 1 : 0); r.points = points;
   if (points) { const box = add("details", "", "notice"), title = document.createElement("summary"), list = document.createElement("ul"); title.textContent = `確認が必要な点：${points}件`; box.append(title, list); box.open = zeroed;
     if (zeroed) { const li = document.createElement("li"); li.textContent = `${middle.map((_, i) => `${profileOf(r.between, i)}の${short(column(r.between, "TIME_H")[i])} h`).join("、")}は、前後が定量値のBLQです。0として計算したため、AUCが低く出るおそれがあります。投与前だけを0にするには、BLQを「除外する」、投与時の濃度を「0とする」にしてください。`; list.append(li); }
-    for (const [text, who] of notes) { const li = document.createElement("li"); li.title = who.join("、"); li.textContent = people(who) + text.replace("。投与基準から解析する場合はC0補完方針を選択してください", "").replace(/\b(CMAX|TMAX|AUCLST|AUCINT|LAMZHL|LAMZ|AUCIFO|AUCPEO|AUCPBEO|CLFO|VZFO|CLO|VZO)\b/g, c => c === "AUCPEO" ? "AUCinfの外挿率" : NAMES[c]); list.append(li); } }
-  if (noStart) add("p", onlyRoute("INTRAVENOUS BOLUS") ? "静注ボーラスでは、「投与時の濃度（C0）がないとき」を「最初の2点から逆外挿する」にするとAUCを計算できます。" : "投与前の濃度を0とみなしてよい場合は、「投与時の濃度（C0）がないとき」を「0とする」にすると計算できます。", "notice");
+    for (const [text, who] of notes) { const li = document.createElement("li"); li.title = who.join("、"); li.textContent = people(who) + text.replace("。投与基準から解析する場合はC0補完方針を選択してください", "").replace(/\b(CMAX|TMAX|AUCLST|AUCINT|LAMZHL|LAMZ|AUCIFO|AUCPEO|AUCPBEO|CLFO|VZFO|CLO|VZO|AUCTAU|CMIN|CAVG|FLUCP|CLFTAU|CLTAU)\b/g, c => c === "AUCPEO" ? "AUCinfの外挿率" : NAMES[c]); list.append(li); } }
+  if (noStart) add("p", onlyRoute("INTRAVENOUS BOLUS") ? "静注ボーラスでは、「投与時の濃度（C0）がないとき」を「最初の2点から逆外挿する」にするとAUCを計算できます。" : r.steady ? "投与直前の濃度がない被験者は、AUCtauを計算できません。投与の少し前に採血しているときは、許容幅を確認してください。" : "投与前の濃度を0とみなしてよい場合は、「投与時の濃度（C0）がないとき」を「0とする」にすると計算できます。", "notice");
   const gap = column(r.gaps, "AFTER"); if (gap.length) { const need = Math.ceil(Number(((Math.max(...gap) - Number($("end").value)) * 100).toFixed(6))) / 100; add("p", `終了直後の採血も含めるには、終了後の許容幅を${need} h以上にします。試験で決めた採血の許容時間に合わせてください。`, "notice"); }
   add("h3", "被験者ごとの値"); table(add("div", "", "scroll"), [state.vary.length ? "ID（解析単位）" : "ID", ...heads], [...wide].map(([id, v]) => [id, ...order.map(c => v[c] ?? "—")]), { label: "被験者ごとの値", row: (tr, row) => { const b = document.createElement("button"); b.type = "button"; b.textContent = row[0]; b.setAttribute("aria-pressed", row[0] === state.chosen); tr.cells[0].replaceChildren(b); tr.className = "pick"; tr.dataset.id = row[0]; tr.classList.toggle("on", row[0] === state.chosen); tr.onclick = () => pick(state.chosen === row[0] ? "" : row[0]); } });
-  add("p", "「—」は計算できないか、採用基準を満たさない値です。IDを選ぶと、図で強調し、終末相の根拠を表示します。", "hint");
+  add("p", r.steady ? "「—」は計算できない値です。AUCtauは投与直前から投与間隔の終わりまでのAUC、CavgはAUCtau/投与間隔、変動率は（Cmax−Cmin）/Cavg、CL（CL/F）は1回の投与量/AUCtauです。" : "「—」は計算できないか、採用基準を満たさない値です。IDを選ぶと、図で強調し、終末相の根拠を表示します。", "hint");
   const lz = r.terminal, fits = r.spec.terminal_method === "none" ? [] : column(lz, "ID").map((_, i) => { const v = n => column(lz, n)[i], id = profileOf(lz, i), none = v("LZ_N") === null, taken = (wide.get(id)?.LAMZ ?? null) !== null;
     return [id, v("LZ_N") ?? "—", v("LZ_START_H") ?? "—", v("LZ_END_H") ?? "—", none ? "—" : v("LZ_R2").toFixed(4), none ? "—" : v("LZ_ADJ_R2").toFixed(4), none ? "—" : v("LZ_SPAN").toFixed(1), none ? "—" : Math.LN2 / -v("LZ_SLOPE"), taken ? "採用" : none ? "計算不可" : "不採用"]; });
   if (fits.length) { const few = fits.filter(f => f[1] === 3).length, box = add("details"), title = document.createElement("summary"), host = document.createElement("div"); host.className = "scroll"; host.id = "fits";
@@ -176,21 +184,21 @@ function paintResult(r) {
   body.querySelectorAll(".scroll").forEach(hintScroll);
   add("p", "表は有効数字4桁です。CSVには計算したままの値と、使った条件、解析区間、除外理由を含む全列を出力します。Tmaxは平均を計算しません。", "hint");
 }
-function rulesOf(spec, to) {
+function rulesOf(spec, to, steady) {
   const off = spec.terminal_method === "none", pickText = id => $(id).selectedOptions[0].textContent, people = new Set(column(state.input, "ID")).size;
-  return { text: [`${DATA[state.dataset][0]}${state.changed ? "（SQLで加工）" : ""} ${people}例`, `AUC ${spec.auc_method === "linear" ? "線形" : "上昇線形・下降対数"}`, spec.end === null ? "最終観測まで" + (to ? `＋0〜${to} hのAUC` : "") : `${spec.end} hで打ち切り（許容幅${spec.end_tolerance_h ?? 0} h）`,
-      `C0は${spec.c0_method === "backextrap" ? "最初の2点から逆外挿" : pickText("c0_method")}`, `BLQは${pickText("blq")}`, off ? "終末相なし" : `終末相 R² ${spec.terminal_min_r_squared}以上・半減期の${spec.terminal_min_span_ratio}倍以上・外挿${spec.aucinf_max_extrap_pct}%以下`].join("、"),
-    csv: { COND_DATASET: state.dataset === "mine" ? state.mine.file.name : state.dataset, COND_SQL: state.changed ? state.sql.replace(/\s+/g, " ").trim() : "", COND_C0: spec.c0_method, COND_BLQ: spec.blq, COND_END_TOLERANCE_H: spec.end_tolerance_h ?? 0, COND_AUC_TO_H: to ?? "",
+  return { text: [`${DATA[state.dataset][0]}${state.changed ? "（SQLで加工）" : ""} ${people}例`, `AUC ${spec.auc_method === "linear" ? "線形" : "上昇線形・下降対数"}`, steady ? `定常状態の1投与間隔（${steady.at} hの投与から${steady.tau} h、許容幅${steady.tolerance} h）` : spec.end === null ? "最終観測まで" + (to ? `＋0〜${to} hのAUC` : "") : `${spec.end} hで打ち切り（許容幅${spec.end_tolerance_h ?? 0} h）`,
+      `C0は${spec.c0_method === "backextrap" ? "最初の2点から逆外挿" : pickText("c0_method")}`, `BLQは${pickText("blq")}`, steady ? "" : off ? "終末相なし" : `終末相 R² ${spec.terminal_min_r_squared}以上・半減期の${spec.terminal_min_span_ratio}倍以上・外挿${spec.aucinf_max_extrap_pct}%以下`].filter(Boolean).join("、"),
+    csv: { COND_DATASET: state.dataset === "mine" ? state.mine.file.name : state.dataset, COND_SQL: state.changed ? state.sql.replace(/\s+/g, " ").trim() : "", COND_C0: spec.c0_method, COND_BLQ: spec.blq, COND_DOSING: steady ? "steady_state" : "single", COND_TAU_H: steady?.tau ?? "", COND_DOSE_TIME_H: steady?.at ?? "", COND_END_TOLERANCE_H: steady?.tolerance ?? spec.end_tolerance_h ?? 0, COND_AUC_TO_H: to ?? "",
       COND_TERMINAL: spec.terminal_method, COND_MIN_R2: off ? "" : spec.terminal_min_r_squared, COND_MIN_SPAN: off ? "" : spec.terminal_min_span_ratio, COND_MAX_EXTRAP_PCT: off ? "" : spec.aucinf_max_extrap_pct } };
 }
 let rReady;
 // Other columns stay available to SQL, but must not reach the calculation, where some names carry meaning.
 const narrow = t => { const keep = t.names.map((n, i) => i).filter(i => CANONICAL.includes(t.names[i])); return { names: keep.map(i => t.names[i]), types: keep.map(i => t.types[i]), columns: keep.map(i => t.columns[i]) }; };
 $("run").onclick = async () => {
-  if (state.busy) return; await state.loading; if (state.busy) return; let spec, to, rules;
+  if (state.busy) return; await state.loading; if (state.busy) return; let spec, to, steady, rules;
   const wrong = e => { $("run-note").className = "error"; $("run-note").textContent = e.message; };
   const read = () => { if (!state.input) throw new Error("データを準備しています。少し待ってからもう一度押してください。");
-    if (problem(state.input)) throw new Error(problem(state.input)); spec = specification(); to = aucTo(); rules = rulesOf(spec, to); };
+    if (problem(state.input)) throw new Error(problem(state.input)); spec = specification(); to = isSteady() ? null : aucTo(); steady = steadyOf(); rules = rulesOf(spec, to, steady); };
   const lock = on => { state.busy = on; $("run").setAttribute("aria-disabled", on); }, freeze = on => all("#settings section").forEach(s => s.inert = on);
   try { read(); } catch (e) { return wrong(e); }
   // While R is still loading the controls stay usable; the values are read again when it is ready.
@@ -198,7 +206,7 @@ $("run").onclick = async () => {
   try { await rReady; await state.loading; read(); } catch (e) { lock(false); return wrong(new Error(message(e))); }
   freeze(true); $("run-note").textContent = "計算しています";
   const key = currentKey(), input = state.input, dataset = state.dataset, sql = state.sql, t = performance.now();
-  try { const r = await runNca(dataset === "mine" ? narrow(input) : input, spec, to, rules.csv); state.result = { ...r, dataset, source: dataset === "mine" ? { file: state.mine.file.name, columns: state.mine.map } : undefined, sql, spec, to, used: rules.text, at: new Date() }; state.key = key; state.old = false; paintResult(state.result); mark(); paintChart(); explain(); $("reset-note").hidden = true; const points = state.result.points; $("run-note").textContent = `計算しました（${((performance.now() - t) / 1000).toFixed(1)}秒）${points ? `。確認が必要な点が${points}件あります` : ""}`;
+  try { const r = await runNca(dataset === "mine" ? narrow(input) : input, spec, to, rules.csv, steady); state.result = { ...r, steady, dataset, source: dataset === "mine" ? { file: state.mine.file.name, columns: state.mine.map } : undefined, sql, spec, to, used: rules.text, at: new Date() }; state.key = key; state.old = false; paintResult(state.result); mark(); paintChart(); explain(); $("reset-note").hidden = true; const points = state.result.points; $("run-note").textContent = `計算しました（${((performance.now() - t) / 1000).toFixed(1)}秒）${points ? `。確認が必要な点が${points}件あります` : ""}`;
     const chart = $("chart-section"), stuck = getComputedStyle(chart).position === "sticky"; document.documentElement.style.scrollPaddingTop = stuck ? chart.offsetHeight + 10 + "px" : "";
     $("nca-section").scrollIntoView({ block: "start" }); }
   catch (e) { report.errors.push(message(e)); $("run-note").className = "error"; $("run-note").textContent = "計算できませんでした。" + message(e); }
@@ -207,7 +215,7 @@ $("run").onclick = async () => {
 function save(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 const fileName = () => { const d = state.result.at, two = n => String(n).padStart(2, "0"); return `nca_${state.result.dataset === "mine" ? "file" : state.result.dataset}_${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`; };
 $("save-csv").onclick = () => save(`${fileName()}.csv`, state.result.csv + "\n", "text/csv;charset=utf-8");
-$("save-spec").onclick = () => save(`${fileName()}_conditions.json`, JSON.stringify({ dataset: state.result.dataset, source: state.result.source, sql: state.result.sql, specification: state.result.spec, additional_auc_to_h: state.result.to, versions: report.versions }, null, 2), "application/json");
+$("save-spec").onclick = () => save(`${fileName()}_conditions.json`, JSON.stringify({ dataset: state.result.dataset, source: state.result.source, sql: state.result.sql, specification: state.result.spec, additional_auc_to_h: state.result.to, steady_state: state.result.steady ?? undefined, versions: report.versions }, null, 2), "application/json");
 
 function compare(actual, reference) {
   const want = restore(reference), out = { cells: 0, exact: 0, max: 0, wrong: 0, first: "" }, bad = text => { out.wrong++; out.first ||= text; };
@@ -224,7 +232,7 @@ $("check").onclick = async () => {
   try { await rReady; const expected = await fetch("data/expected.json", { cache: "no-cache" }).then(r => r.json());
     const add = (kind, name, parts) => { const c = parts.reduce((a, b) => ({ cells: a.cells + b.cells, exact: a.exact + b.exact, max: Math.max(a.max, b.max), wrong: a.wrong + b.wrong, first: a.first || b.first })); checks.push({ kind, name, ...c }); rows.push([kind, name, c.wrong ? "不一致" : "一致", `${c.exact.toLocaleString()} / ${c.cells.toLocaleString()}`, c.max ? c.max.toExponential(1) : "0", c.first]); };
     for (const q of expected.sql) add("SQL", q.sql.length > 56 ? q.sql.slice(0, 56) + "…" : q.sql, [compare(await runSql(q.sql), q.answer)]);
-    for (const c of expected.nca) { const r = await runNca(await runSql(`SELECT * FROM ${c.data}`), c.spec, c.auc_to ?? null); add("NCA", c.name, Object.entries(c.answer).map(([k, v]) => compare(r[k], v))); }
+    for (const c of expected.nca) { const r = await runNca(await runSql(`SELECT * FROM ${c.data}`), c.spec, c.auc_to ?? null, {}, c.steady ?? null); add("NCA", c.name, Object.entries(c.answer).map(([k, v]) => compare(r[k], v))); }
     table($("check-table"), ["種類", "内容", "判定", "完全に同じ値", "最大の相対差", "違い"], rows); $("check-note").textContent = `${checks.filter(c => !c.wrong).length} / ${checks.length}件が一致しました`; }
   catch (e) { report.errors.push(message(e)); $("check-note").textContent = "照合できませんでした。" + message(e); } finally { $("check").disabled = false; }
 };
@@ -260,10 +268,13 @@ function review() {
   // "IV" alone does not say bolus or infusion, and the answer decides how C0 is found.
   for (const kind of [...(r.routes ?? [])].reverse()) { const box = document.createElement("label"), s = document.createElement("select"); box.className = "kind"; box.append(`経路「${kind}」の種類`, s); s.append(new Option("選んでください", ""), ...Object.entries(ROUTES).map(([v, t]) => new Option(t, v))); s.value = map.routes[kind] ?? routeOf(kind); s.onchange = () => { map.routes[kind] = s.value; review(); all("#map-fields .kind select").find(e => e.dataset.kind === kind)?.focus(); }; s.dataset.kind = kind; $("map-route").closest("label").after(box); }
   host.replaceChildren(); notes("直す必要がある点", r.errors, "stop"); notes("確認してほしい点", r.notices, ""); if (!r.errors.length) { const p = document.createElement("p"); p.className = "applied"; p.textContent = "読み取った内容：" + r.summary; host.append(p); }
+  $("map-doses").textContent = r.doses?.length ? `投与の行の時刻：${r.doses.length > 8 ? `${r.doses.slice(0, 2).map(short).join("、")}、…、${r.doses.slice(-4).map(short).join("、")}` : r.doses.map(short).join("、")} h。` : "";
   $("map-error").hidden = true;
 }
+const kinds = () => all("[name=map-kind]");
+kinds().forEach(e => e.onchange = () => { draft.map.steady = e.value === "steady"; $("map-steady").hidden = !draft.map.steady; review(); });
 function openMapping(file, map) {
-  draft = { file, map }; $("map-file").textContent = `${file.name}（${file.columns[0].length.toLocaleString()}行・${file.names.length}列）`; $("map-single").checked = false;
+  draft = { file, map }; $("map-file").textContent = `${file.name}（${file.columns[0].length.toLocaleString()}行・${file.names.length}列）`; map.steady = false; kinds().forEach(e => e.checked = false); $("map-steady").hidden = true; $("map-tau").value = map.tau ?? ""; $("map-at").value = map.at ?? "0";
   $("map-fields").replaceChildren(...FIELDS.map(([role, label]) => { if (role !== "h") return control(role, label); const h = document.createElement("h3"); h.textContent = label; return h; }));
   $("map-section").hidden = false; review(); table($("map-preview"), file.names, file.columns[0].slice(0, 5).map((_, i) => file.columns.map(c => c[i])), { label: "ファイルの先頭" }); $("map-section").scrollIntoView({ block: "start" }); $("map-title").focus({ preventScroll: true });
 }
@@ -278,7 +289,8 @@ $("edit-map").onclick = () => openMapping(state.mine.file, structuredClone(state
 $("map-cancel").onclick = () => { closeMapping(); $("open-file").focus(); };
 $("map-apply").onclick = async () => {
   const fail = text => { $("map-error").textContent = text; $("map-error").hidden = false; }, { file, map, ready } = draft;
-  if (ready.errors.length) return fail("「直す必要がある点」を直してから押してください。"); if (!$("map-single").checked) { $("map-single").focus(); return fail("1回投与のデータで、時間が投与からの経過時間であることを確かめて、チェックを入れてください。"); }
+  if (ready.errors.length) return fail("「直す必要がある点」を直してから押してください。"); if (!kinds().some(e => e.checked)) { kinds()[0].focus(); return fail("「投与のしかた」を確かめて選んでください。"); }
+  if (map.steady) { for (const id of ["map-tau", "map-at"]) if ($(id).value === "" || !$(id).checkValidity()) { $(id).focus(); return fail(`「${id === "map-tau" ? "投与間隔" : "解析する投与の時刻"}」に正しい数値を入れてください。`); } map.tau = $("map-tau").value; map.at = $("map-at").value; }
   if (state.busy) return fail("計算が終わってから押してください。"); $("map-apply").disabled = true;
   try { let failed; await loading((async () => { try { await loadTable("mine", ready.table); state.mine = { file, map: structuredClone(map), version: (state.mine?.version ?? 0) + 1 }; DATA.mine = [file.name, `${ready.counts.subjects}例、${ready.counts.rows.toLocaleString()}行。読み込んだファイル`];
       $("datasets").querySelector("[value=mine]")?.closest("label").remove(); addChoice("mine", true); state.stratum = ""; state.chosen = ""; await choose("mine"); } catch (e) { failed = e; } })()); if (failed) throw failed;
@@ -290,8 +302,8 @@ Object.keys(DATA).forEach(k => addChoice(k));
 $("reset-conditions").onclick = () => { resetConditions(); $("reset-note").hidden = true; $("run-note").className = "hint"; $("run-note").textContent = "条件を初期値に戻しました。"; };
 $("sql").value = DEFAULT_SQL; $("apply-sql").onclick = () => loading(applySql($("sql").value)); $("reset-sql").onclick = () => { $("sql").value = DEFAULT_SQL; if (state.input) loading(applySql(DEFAULT_SQL)); };
 all("[data-sql]").forEach(b => b.onclick = () => { $("sql").value = b.dataset.sql; if (state.input) loading(applySql(b.dataset.sql)); });
-const sync = () => { const mode = $("end_mode").value; $("end-fields").hidden = mode === "last"; all(".cut").forEach(e => e.hidden = mode !== "fixed");
-  $("end-note").textContent = mode === "fixed" ? "t½とAUCinfも、この時刻までの採血だけで計算します。" : "t½やAUCinfは全採血で計算し、0 hからこの時刻までのAUCを加えます。"; $("terminal-box").hidden = !$("terminal").checked; paintChart(); mark(); };
+const sync = () => { const mode = $("end_mode").value, steady = isSteady(); $("steady-fields").hidden = !steady; all(".single").forEach(e => e.hidden = steady); $("end-fields").hidden = mode === "last"; all(".cut").forEach(e => e.hidden = mode !== "fixed");
+  $("end-note").textContent = mode === "fixed" ? "t½とAUCinfも、この時刻までの採血だけで計算します。" : "t½やAUCinfは全採血で計算し、0 hからこの時刻までのAUCを加えます。"; $("terminal-box").hidden = steady || !$("terminal").checked; paintChart(); mark(); };
 $("settings").addEventListener("input", e => { if (!e.target.closest("#sql-box,#datasets")) sync(); }); $("subject").onchange = e => pick(e.target.value); $("stratum").onchange = e => { state.stratum = e.target.value; listSubjects(); pick(state.chosen); };
 all("[data-scale]").forEach(b => b.onclick = () => { state.scale = b.dataset.scale; all("[data-scale]").forEach(x => x.setAttribute("aria-pressed", x === b)); paintChart(); });
 let width = 0; new ResizeObserver(([e]) => { if (Math.abs(e.contentRect.width - width) > 1) { width = e.contentRect.width; paintChart(); } }).observe($("chart"));
