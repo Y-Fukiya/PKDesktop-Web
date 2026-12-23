@@ -44,3 +44,4 @@ main{grid-template-columns:minmax(0,1fr);padding:14px 12px 40px}.top{padding:12p
 #map-section label.check{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin-top:12px}#map-report ul{margin:4px 0 0;padding-left:20px}#map-report .stop{border-color:var(--bad);background:#fbeaea}#map-title:focus{outline:none}
 .start-line{stroke-dasharray:3 3}
 #fits td{text-align:right}
+.span{fill:var(--accent);opacity:.08}.kinds{border:0;padding:0;margin:14px 0 0}.kinds legend{font-size:14px;font-weight:600;padding:0}#map-steady{max-width:480px;margin-left:24px}#map-steady label{font-size:13px;font-weight:600}

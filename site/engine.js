@@ -68,16 +68,16 @@ export async function readSas(bytes, kind) {
 }
 const fromR = frame => ({ names: frame.names, types: frame.values.map(v => ["double", "integer"].includes(v.type) ? "number" : v.type === "logical" ? "logical" : "text"),
   columns: frame.values.map(v => v.values.map(x => typeof x === "number" && Number.isNaN(x) ? null : x)) });
-export async function runNca(table, specification, aucTo = null, rules = {}) {
+export async function runNca(table, specification, aucTo = null, rules = {}, steady = null) {
   const shelter = await new webR.Shelter();
   try {
     const make = { number: shelter.RDouble, logical: shelter.RLogical, text: shelter.RCharacter };
     const columns = await Promise.all(table.columns.map((c, i) => new make[table.types[i]](c)));
-    const env = { columns: await new shelter.RList(columns), fields: await new shelter.RCharacter(table.names), request: JSON.stringify({ specification, auc_to: aucTo, rules }) };
+    const env = { columns: await new shelter.RList(columns), fields: await new shelter.RCharacter(table.names), request: JSON.stringify({ specification, auc_to: aucTo, rules, steady }) };
     const out = await (await shelter.evalR(`local({
       data <- as.data.frame(stats::setNames(columns, fields), stringsAsFactors = FALSE, check.names = FALSE, optional = TRUE)
       request <- jsonlite::fromJSON(request, simplifyVector = FALSE)
-      value <- core$web_nca(data, request$specification, request$auc_to); value$csv <- core$web_csv(value$data, value$terminal, request$rules); value })`, { env, captureStreams: false })).toJs();
+      value <- core$web_nca(data, request$specification, request$auc_to, request$steady); value$csv <- core$web_csv(value$data, value$terminal, request$rules); value })`, { env, captureStreams: false })).toJs();
     return Object.fromEntries(out.names.map((n, i) => [n, n === "csv" ? out.values[i].values[0] : fromR(out.values[i])]));
   } finally { await shelter.purge(); }
 }

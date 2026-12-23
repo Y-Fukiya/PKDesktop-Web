@@ -1079,7 +1079,7 @@ desktop_nca_derived_apply <- function(value, source, s) {
   for (g in seq_along(value$trace$groups)) {
     group <- value$trace$groups[[g]]; rows <- which(source_groups == g)
     result_rows <- rep(TRUE, nrow(value$data))
-    for (key in names(group$identity)) result_rows <- result_rows & as.character(value$data[[key]]) == as.character(group$identity[[key]])
+    for (key in names(group$identity)) result_rows <- result_rows & as.character(value$data[[mapping[[key]]]]) == as.character(group$identity[[key]])
     base <- value$data[result_rows, , drop = FALSE]
     weight <- desktop_nca_quantity(source, rows, s$body_size$weight, "weight", context)
     if (identical(s$body_size$bsa$mode, "mosteller")) {

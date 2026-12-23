@@ -28,5 +28,10 @@ demo_tables <- function() {
   iv_times <- round(c(5 / 60, .25, .5, 1, 2, 4, 8, 12, 24), 4)
   iv <- frame(6L, "IV", 50, iv_times, function(t, cl, v, ka) 50 * 1000 / (20 * v) * (.7 * exp(-1.6 * ka * t) + .3 * exp(-.12 * cl / v * t)))
   iv$DOSE_UNIT <- "mg"; iv$ROUTE <- "INTRAVENOUS BOLUS"
-  list(oral = oral, lowdose = low, iv = iv)
+  # Day 7 of 100 mg every 12 h: the sum of all earlier doses. The last trough is drawn 3 minutes before the next dose.
+  steady <- frame(10L, "SS", 100, c(0, times[2:9][times[2:9] < 11], 11.95), function(t, cl, v, ka) {
+    k <- 6 * cl / (60 * v); a <- 1.1 * ka; 100 * 1000 / (60 * v) * a / (a - k) * (exp(-k * t) / (1 - exp(-k * 12)) - exp(-a * t) / (1 - exp(-a * 12))) })
+  steady$DAY <- 7; steady$DOSE_UNIT <- "mg"; steady$ROUTE <- "ORAL"
+  missed <- steady$ID == "SS-07" & steady$TIME_H == 0; steady$CONC[missed] <- signif(steady$CONC[missed] * .55, 4) # as after a missed dose
+  list(oral = oral, steady = steady, lowdose = low, iv = iv)
 }
