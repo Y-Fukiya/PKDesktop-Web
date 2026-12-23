@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=3"></head>
+<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=4"></head>
 <body>
 <header class="top"><div><h1>PK Desktop Web</h1><p>合成データで試すNCAのデモです。計算はすべてこのブラウザの中で行います。<a href="https://github.com/Y-Fukiya/PKDesktop-Web#readme" target="_blank" rel="noopener">計算方法と注意点</a></p></div>
-<p id="status" class="status" role="status">準備しています</p></header>
+<p id="status" class="status" role="status">準備しています（初回は約50 MBを読み込みます）</p></header>
 <main>
 <form id="settings" class="side" onsubmit="return false">
   <section><h2><span>1</span>データ</h2>
@@ -33,7 +33,8 @@
       <label>R²の下限<input id="r2" type="number" min="0" max="1" step="any" value="0.9" inputmode="decimal"></label>
       <label>区間幅（半減期の何倍以上）<input id="span" type="number" min="0" step="any" value="2" inputmode="decimal"></label>
       <label>AUCinfの外挿率の上限（%）<input id="extrap" type="number" min="0" max="100" step="any" value="20" inputmode="decimal"></label>
-      <p class="hint">基準を満たさない値は「—」になります。</p></details></section>
+      <p class="hint">基準を満たさない値は「—」になります。</p></details>
+    <button type="button" id="reset-conditions" class="plain">条件を初期値に戻す</button></section>
   <div class="run"><button type="button" id="run">NCAを実行</button><p id="run-note" class="hint" role="status"></p></div>
 </form>
 <div class="results">
@@ -43,8 +44,8 @@
   <section id="nca-section"><div class="title"><h2>NCAの結果</h2><div class="tools"><button type="button" id="save-csv" class="second" disabled>結果をCSVで保存</button><button type="button" id="save-spec" class="second" disabled>条件を保存</button></div></div>
     <p id="stale" class="notice" role="status" hidden>データか条件が変わりました。「NCAを実行」を押すと更新されます。</p>
     <div id="nca-body"><p class="empty">条件を選んで「NCAを実行」を押してください。</p></div></section>
-  <section><details><summary id="input-title">入力データ</summary><div id="input-table" class="scroll"></div></details></section>
+  <section><details><summary id="input-title">入力データ</summary><p id="input-note" class="hint" hidden></p><div id="input-table" class="scroll"></div></details></section>
   <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。</p>
     <button type="button" id="check" class="second" disabled>照合する</button> <span id="check-note" class="hint" role="status"></span><div id="check-table" class="scroll" hidden></div></details></section>
   <p class="foot">人や試験の実データは使っていません。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
-</div></main><script type="module" src="app.js?v=3"></script></body></html>
+</div></main><script type="module" src="app.js?v=4"></script></body></html>
