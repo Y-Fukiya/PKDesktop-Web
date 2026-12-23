@@ -5,7 +5,7 @@ export const short = v => v === null || v === undefined ? "" : typeof v === "num
 const ticks = (max, count) => { const raw = max / count, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw * .999); const out = []; for (let v = 0; v <= max * 1.0001; v += step) out.push(Number(v.toPrecision(12))); return out; };
 
 export function draw(host, points, options) {
-  const { log, chosen, end, unit, fit, onPick } = options, width = Math.max(280, host.clientWidth), height = width < 520 ? 270 : 235;
+  const { log, chosen, end, unit, fit, tall, partial, onPick } = options, width = Math.max(280, host.clientWidth), height = width < 520 ? 270 : tall ? 235 : 195;
   const m = { l: 58, r: chosen ? 62 : 16, t: 10, b: 40 }, shown = points.filter(p => p.t !== null && p.c !== null && (!log || p.c > 0));
   host.replaceChildren();
   if (!shown.length) { host.textContent = "表示できる濃度がありません。"; return { hidden: points.length }; }
@@ -19,7 +19,7 @@ export function draw(host, points, options) {
   for (const v of xs) svg.append(make("text", { class: "tick", x: x(v), y: height - m.b + 18, "text-anchor": "middle" }, v));
   svg.append(make("line", { class: "axis", x1: m.l, x2: width - m.r, y1: height - m.b, y2: height - m.b }), make("text", { class: "label", x: (m.l + width - m.r) / 2, y: height - 6, "text-anchor": "middle" }, "投与後時間（h）"),
     make("text", { class: "label", transform: `translate(13 ${(height - m.b + m.t) / 2}) rotate(-90)`, "text-anchor": "middle" }, `濃度（${unit || "単位なし"}）`));
-  if (end && end <= maxT) { const near = x(end) > width - 130; svg.append(make("line", { class: "end", x1: x(end), x2: x(end), y1: m.t, y2: height - m.b }), make("text", { class: "label", x: x(end) + (near ? -6 : 6), y: m.t + 10, "text-anchor": near ? "end" : "start" }, `解析終了 ${end} h`)); }
+  if (end && end <= maxT) { const near = x(end) > width - 130; svg.append(make("line", { class: "end", x1: x(end), x2: x(end), y1: m.t, y2: height - m.b }), make("text", { class: "label", x: x(end) + (near ? -6 : 6), y: m.t + 10, "text-anchor": near ? "end" : "start" }, `${partial ? "AUCを求める時刻" : "解析終了"} ${end} h`)); }
   const groups = Map.groupBy(shown, p => p.key), order = [...groups].sort((a, b) => (a[0] === chosen) - (b[0] === chosen));
   for (const [key, list] of order) { list.sort((a, b) => a.t - b.t);
     const state = !chosen ? "" : key === chosen ? " on" : " off";

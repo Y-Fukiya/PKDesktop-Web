@@ -26,7 +26,7 @@ get <- function(prefix) { p <- list.files(file.path(project, "prepared"), paste0
   list(data = readRDS(file.path(p, "inputs.rds"))$source, spec = core$desktop_read(file.path(p, "recipe.json"))$specification) }
 one <- get("0a5f49e1"); two <- get("8e8cbcb5")
 with <- function(s, ...) utils::modifyList(s, list(...), keep.null = TRUE)
-demo <- demo_tables(); all_tables <- c(demo, list(check_one = one$data, check_two = two$data))
+demo <- demo_tables(); twice <- demo$oral; twice$PERIOD <- "2"; twice$CONC <- signif(twice$CONC * 1.25, 4); all_tables <- c(demo, list(two_periods = rbind(demo$oral, twice), check_one = one$data, check_two = two$data))
 # The page builds the same object from its controls; keep the two in step.
 page <- function(...) with(list(id = "ID", time = "TIME_H", concentration = "CONC", groups = list("STUDYID", "PERIOD", "ANALYTE"), time_unit = "h", unit_column = "UNIT",
   blq_column = "BLQ", blq = "exclude", all_blq_policy = "missing", start = 0, end = NULL, c0_method = "none", auc_method = "lin up/log down",
@@ -39,6 +39,8 @@ cases <- list(
   list(name = "経口：線形台形", data = "oral", spec = by_mouth(auc_method = "linear")),
   list(name = "経口：終了24 h（許容幅なし）", data = "oral", spec = off(end = 24)),
   list(name = "経口：終了24 h・許容幅0.05 h・AUCINT", data = "oral", spec = off(end = 24, end_tolerance_h = 0.05, include_aucint = TRUE)),
+  list(name = "経口：全採血の値に0〜24 hのAUCを追加", data = "oral", spec = by_mouth(), auc_to = 24),
+  list(name = "経口：2つの投与期", data = "two_periods", spec = by_mouth()),
   list(name = "経口：終末相の基準を厳しくする", data = "oral", spec = by_mouth(terminal_min_r_squared = 0.999, terminal_min_span_ratio = 3, aucinf_max_extrap_pct = 5)),
   list(name = "BLQ・欠測：BLQを除外", data = "lowdose", spec = by_mouth()),
   list(name = "BLQ・欠測：BLQを0にする", data = "lowdose", spec = by_mouth(blq = "zero")),
@@ -55,7 +57,7 @@ frame <- function(d) list(names = I(names(d)), types = I(vapply(d, function(x) i
 json <- function(x, file) writeLines(jsonlite::toJSON(x, auto_unbox = TRUE, null = "null", na = "null", digits = NA), file.path(site, "data", file), useBytes = TRUE)
 json(lapply(all_tables, frame), "tables.json")
 attach_api <- function(parent) { e <- new.env(parent = parent); sys.source(file.path(site, "web_api.R"), e); e }
-answer <- function(api) lapply(cases, function(x) api$web_nca(all_tables[[x$data]], x$spec))
+answer <- function(api) lapply(cases, function(x) api$web_nca(all_tables[[x$data]], x$spec, x$auc_to))
 answers <- answer(attach_api(core))
 # The extracted file alone must already agree with the full app in ordinary R.
 alone <- new.env(parent = globalenv()); old <- setwd(site); sys.source("nca_core.R", alone); setwd(old)

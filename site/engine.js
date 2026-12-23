@@ -42,7 +42,7 @@ export async function startR(progress) {
   await webR.installPackages(["PKNCA", "jsonlite", "digest"], { quiet: true });
   await webR.FS.mkdir("/home/web_user/pk");
   for (const f of ["nca_core.R", "web_api.R", "nca_mcp_contract.json"]) {
-    const response = await fetch(f); if (!response.ok) throw new Error(f + " を読み込めません");
+    const response = await fetch(f, { cache: "no-cache" }); if (!response.ok) throw new Error(f + " を読み込めません");
     await webR.FS.writeFile("/home/web_user/pk/" + f, new Uint8Array(await response.arrayBuffer()));
   }
   await webR.evalRVoid('setwd("/home/web_user/pk"); suppressPackageStartupMessages(library(PKNCA)); core <- new.env(parent = globalenv()); sys.source("nca_core.R", core); sys.source("web_api.R", core)');
@@ -50,15 +50,16 @@ export async function startR(progress) {
 }
 const fromR = frame => ({ names: frame.names, types: frame.values.map(v => ["double", "integer"].includes(v.type) ? "number" : v.type === "logical" ? "logical" : "text"),
   columns: frame.values.map(v => v.values.map(x => typeof x === "number" && Number.isNaN(x) ? null : x)) });
-export async function runNca(table, specification) {
+export async function runNca(table, specification, aucTo = null, rules = {}) {
   const shelter = await new webR.Shelter();
   try {
     const make = { number: shelter.RDouble, logical: shelter.RLogical, text: shelter.RCharacter };
     const columns = await Promise.all(table.columns.map((c, i) => new make[table.types[i]](c)));
-    const env = { columns: await new shelter.RList(columns), fields: await new shelter.RCharacter(table.names), spec: JSON.stringify(specification) };
+    const env = { columns: await new shelter.RList(columns), fields: await new shelter.RCharacter(table.names), request: JSON.stringify({ specification, auc_to: aucTo, rules }) };
     const out = await (await shelter.evalR(`local({
       data <- as.data.frame(stats::setNames(columns, fields), stringsAsFactors = FALSE, check.names = FALSE, optional = TRUE)
-      value <- core$web_nca(data, jsonlite::fromJSON(spec, simplifyVector = FALSE)); value$csv <- core$web_csv(value$data, value$terminal); value })`, { env, captureStreams: false })).toJs();
+      request <- jsonlite::fromJSON(request, simplifyVector = FALSE)
+      value <- core$web_nca(data, request$specification, request$auc_to); value$csv <- core$web_csv(value$data, value$terminal, request$rules); value })`, { env, captureStreams: false })).toJs();
     return Object.fromEntries(out.names.map((n, i) => [n, n === "csv" ? out.values[i].values[0] : fromR(out.values[i])]));
   } finally { await shelter.purge(); }
 }
