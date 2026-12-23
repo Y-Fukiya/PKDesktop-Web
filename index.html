@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PK Desktop Web</title><meta name="description" content="合成データで試すNCA（ノンコンパートメント解析）のデモ"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
+<body>
+<header class="top"><div><h1>PK Desktop Web</h1><p>合成データで試すNCAのデモです。計算はすべてこのブラウザの中で行います。</p></div>
+<p id="status" class="status" role="status">準備しています</p></header>
+<main>
+<form id="settings" class="side" onsubmit="return false">
+  <section><h2><span>1</span>データ</h2>
+    <p id="reset-note" class="hint" role="status" hidden>データに合わせて、NCAの条件を初期値に戻しました。</p>
+    <div id="datasets" class="choices" role="radiogroup" aria-label="データ"></div>
+    <details id="sql-box"><summary>SQLで加工する（任意）</summary>
+      <p class="hint">選んだデータは <code>data</code> です。ID、TIME_H、CONCの列を残してください。</p>
+      <textarea id="sql" rows="5" aria-label="SQL" spellcheck="false" autocapitalize="off"></textarea>
+      <div class="row"><button type="button" id="apply-sql" class="second" disabled>SQLを適用</button><button type="button" id="reset-sql" class="plain">元に戻す</button></div>
+      <p class="hint">例：<button type="button" class="link" data-sql="SELECT *&#10;FROM data&#10;WHERE SEX = 'F'&#10;ORDER BY ID, TIME_H">女性だけ</button>
+        <button type="button" class="link" data-sql="SELECT *&#10;FROM data&#10;WHERE TIME_H <= 25&#10;ORDER BY ID, TIME_H">25 hまで</button>
+        <button type="button" class="link" data-sql="SELECT * REPLACE (CONC / 1000 AS CONC, 'ug/mL' AS UNIT)&#10;FROM data&#10;ORDER BY ID, TIME_H">単位をµg/mLに</button></p>
+      <p id="sql-error" class="error" role="alert" hidden></p></details></section>
+  <section><h2><span>2</span>NCAの条件</h2>
+    <label>AUCの計算方法<select id="auc_method"><option value="lin up/log down">上昇は線形・下降は対数</option><option value="linear">すべて線形</option></select></label>
+    <label>解析区間の終了<select id="end_mode"><option value="last">各被験者の最終観測まで</option><option value="fixed">時刻を指定する</option></select></label>
+    <div id="end-fields" class="nested" hidden>
+      <div class="pair"><label>終了（h）<input id="end" type="number" min="0.1" step="any" value="24" inputmode="decimal"></label>
+      <label>終了後の許容幅（h）<input id="tolerance" type="number" min="0" step="any" value="0" inputmode="decimal"></label></div>
+      <label class="check"><input id="aucint" type="checkbox">終了時刻ちょうどのAUC（AUCINT）も出す</label></div>
+    <label>投与時の濃度（C0）がないとき<select id="c0_method"><option value="none">補完しない</option><option value="zero">0とする</option></select></label><p id="c0-note" class="hint" hidden>静注では投与直後が最も高いため、「0とする」は選べません。</p>
+    <label>BLQ（定量下限未満）の扱い<select id="blq"><option value="exclude">除外する</option><option value="zero">すべて0とする</option></select></label>
+    <label class="check"><input id="terminal" type="checkbox" checked>終末相を計算する（t½、AUCinf）</label>
+    <details id="terminal-box"><summary>終末相の採用基準</summary>
+      <label>R²の下限<input id="r2" type="number" min="0" max="1" step="any" value="0.9" inputmode="decimal"></label>
+      <label>区間幅（半減期の何倍以上）<input id="span" type="number" min="0" step="any" value="2" inputmode="decimal"></label>
+      <label>AUCinfの外挿率の上限（%）<input id="extrap" type="number" min="0" max="100" step="any" value="20" inputmode="decimal"></label>
+      <p class="hint">基準を満たさない値は「—」になります。</p></details></section>
+  <div class="run"><button type="button" id="run">NCAを実行</button><p id="run-note" class="hint" role="status"></p></div>
+</form>
+<div class="results">
+  <section id="chart-section"><div class="title"><h2>濃度推移</h2><div class="tools"><label class="inline">強調する被験者<select id="subject"></select></label>
+      <div class="segment" role="group" aria-label="縦軸の目盛"><button type="button" data-scale="linear" aria-pressed="true">線形</button><button type="button" data-scale="log" aria-pressed="false">対数</button></div></div></div>
+    <div id="chart" class="chart"></div><p id="terminal-note" class="fit" hidden></p><p id="chart-note" class="hint"></p>
+    <details><summary id="input-title">入力データ</summary><div id="input-table" class="scroll"></div></details></section>
+  <section id="nca-section"><div class="title"><h2>NCAの結果</h2><div class="tools"><button type="button" id="save-csv" class="second" disabled>結果をCSVで保存</button><button type="button" id="save-spec" class="second" disabled>条件を保存</button></div></div>
+    <p id="stale" class="notice" role="status" hidden>データか条件が変わりました。「NCAを実行」を押すと更新されます。</p>
+    <div id="nca-body"><p class="empty">条件を選んで「NCAを実行」を押してください。</p></div></section>
+  <section><details id="check-box"><summary>ローカル版と同じ値か確かめる</summary><p class="hint">ローカル版（RとPKNCA）が出した値と、このブラウザの計算を1つずつ比べます。</p>
+    <button type="button" id="check" class="second" disabled>照合する</button> <span id="check-note" class="hint" role="status"></span><div id="check-table" class="scroll" hidden></div></details></section>
+  <p class="foot">人や試験の実データは使っていません。操作の体験用で、申請や診療の判断には使えません。<br><span id="versions"></span></p>
+</div></main><script type="module" src="app.js"></script></body></html>
