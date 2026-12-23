@@ -1,5 +1,5 @@
-import { startDuck, openTable, runSql, startR, runNca } from "./engine.js?v=3";
-import { draw, short } from "./chart.js?v=3";
+import { startDuck, openTable, runSql, startR, runNca } from "./engine.js?v=4";
+import { draw, short } from "./chart.js?v=4";
 const $ = id => document.getElementById(id), all = q => [...document.querySelectorAll(q)];
 const DATA = {
   oral: ["経口・単回投与", "12例、100 mg、48 hまで"],
@@ -96,21 +96,29 @@ async function loadInput() {
   $("sql-state").hidden = !changed; $("sql-state").textContent = `SQLで加工したデータを使用中：${ids.length ? new Set(ids).size + "例・" : ""}${rows}行`;
   document.querySelector("#sql-box summary").textContent = changed ? "SQLで加工する（適用中）" : "SQLで加工する（任意）";
   $("input-title").textContent = `入力データ（${rows}行・${state.input.names.length}列）`;
+  $("input-note").hidden = rows <= 500; $("input-note").textContent = `先頭の500行を表示しています（全${rows.toLocaleString()}行）。図とNCAには全行を使います。`;
   table($("input-table"), state.input.names, state.input.columns[0].slice(0, 500).map((_, i) => state.input.columns.map(c => c[i])));
   paintChart(); mark();
 }
+// A run waits for this, so results never pair one table with another table's SQL.
+const loading = work => state.loading = work.catch(() => {}).then(() => {});
 async function applySql(text) {
   const before = state.sql; $("sql-error").hidden = true; $("apply-sql").disabled = true;
   try { state.sql = text; await loadInput(); } catch (e) { state.sql = before; $("sql-error").textContent = message(e); $("sql-error").hidden = false; } finally { $("apply-sql").disabled = false; }
 }
-async function choose(name) {
+function resetConditions() {
   // Conditions chosen for one dataset can be wrong for the next, so each starts from the defaults.
   const controls = all("#settings section:nth-of-type(2) :is(select,input)"), initial = e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.tagName === "SELECT" ? e.selectedIndex === 0 : e.value === e.defaultValue;
-  $("reset-note").hidden = controls.every(initial);
+  const same = controls.every(initial);
   for (const e of controls) e.type === "checkbox" ? e.checked = e.defaultChecked : e.tagName === "SELECT" ? e.selectedIndex = 0 : e.value = e.defaultValue;
-  $("c0_method").options[1].disabled = name === "iv"; $("c0-note").hidden = name !== "iv"; $("end-fields").hidden = true; $("terminal-box").hidden = false;
+  sync(); return same;
+}
+async function choose(name) {
+  $("reset-note").hidden = resetConditions();
+  $("c0_method").options[1].disabled = name === "iv"; $("c0-note").hidden = name !== "iv";
   state.dataset = name; state.sql = DEFAULT_SQL; $("sql").value = DEFAULT_SQL; $("sql-error").hidden = true; await openTable(name); await loadInput(); }
 
+function hintScroll(box) { if (box.scrollWidth <= box.clientWidth + 1) return; const p = document.createElement("p"); p.className = "hint"; p.textContent = "右へスクロールすると、残りの項目が見られます。"; box.before(p); }
 function paintResult(r) {
   const d = r.data, [ids, codes, values, units] = ["ID", "PARAMCD", "AVAL", "AVALU"].map(n => column(d, n)), order = [...new Set(codes)].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
   const cut = column(d, "NCA_END_H")[codes.indexOf("AUCINT")], NAMES = { ...NAME, AUCINT: `AUC0–${short(cut)}` }, group = new Map();
@@ -125,19 +133,25 @@ function paintResult(r) {
   if ([...notes.values()].some(who => who.length)) for (const [text, who] of [...notes]) if (!who.length || text.endsWith("AUClastを計算できません") || text.startsWith("CLFO・VZFO：採用可能な")) notes.delete(text);
   const noStart = [...notes.keys()].some(text => text.includes("解析開始時点の濃度がありません"));
   const people = who => who.length === wide.size && who.length > 1 ? (each === "例" ? "全例：" : "すべて：") : who.length > 4 ? `${wide.size}${each}中${who.length}${each}：` : who.length ? who.join("、") + "：" : "";
-  if (notes.size) { const box = add("details", "", "notice"), title = document.createElement("summary"), list = document.createElement("ul"); title.textContent = `確認が必要な点：${notes.size}件`; box.append(title, list);
+  const middle = column(r.between, "ID"), zeroed = middle.length > 0 && r.spec.blq === "zero", points = notes.size + (zeroed ? 1 : 0); r.points = points;
+  if (points) { const box = add("details", "", "notice"), title = document.createElement("summary"), list = document.createElement("ul"); title.textContent = `確認が必要な点：${points}件`; box.append(title, list); box.open = zeroed;
+    if (zeroed) { const li = document.createElement("li"); li.textContent = `${middle.map((_, i) => `${profileOf(r.between, i)}の${short(column(r.between, "TIME_H")[i])} h`).join("、")}は、前後が定量値のBLQです。0として計算したため、AUCが低く出るおそれがあります。投与前だけを0にするには、BLQを「除外する」、投与時の濃度を「0とする」にしてください。`; list.append(li); }
     for (const [text, who] of notes) { const li = document.createElement("li"); li.title = who.join("、"); li.textContent = people(who) + text.replace("。投与基準から解析する場合はC0補完方針を選択してください", "").replace(/\b(CMAX|TMAX|AUCLST|AUCINT|LAMZHL|LAMZ|AUCIFO|AUCPEO|CLFO|VZFO)\b/g, c => c === "AUCPEO" ? "AUCinfの外挿率" : NAMES[c]); list.append(li); } }
   if (noStart) add("p", state.dataset === "iv" ? "静注ボーラスの0 hの濃度は、逆外挿で求めるのが一般的です。このデモは逆外挿に対応していないため、AUCを出していません。" : "投与前の濃度を0とみなしてよい場合は、「投与時の濃度（C0）がないとき」を「0とする」にすると計算できます。", "notice");
-  const middle = column(r.between, "ID"); if (middle.length && $("blq").value === "zero") add("p", `${middle.map((_, i) => `${profileOf(r.between, i)}の${short(column(r.between, "TIME_H")[i])} h`).join("、")}は、前後が定量値のBLQです。0として計算したため、AUCが低く出るおそれがあります。投与前だけを0にするには、BLQを「除外する」、投与時の濃度を「0とする」にしてください。`, "notice");
   const gap = column(r.gaps, "AFTER"); if (gap.length) { const need = Math.ceil(Number(((Math.max(...gap) - Number($("end").value)) * 100).toFixed(6))) / 100; add("p", `終了直後の採血も含めるには、終了後の許容幅を${need} h以上にします。試験で決めた採血の許容時間に合わせてください。`, "notice"); }
   add("h3", "被験者ごとの値"); table(add("div", "", "scroll"), [state.vary.length ? "ID（解析単位）" : "ID", ...heads], [...wide].map(([id, v]) => [id, ...order.map(c => v[c] ?? "—")]), { label: "被験者ごとの値", row: (tr, row) => { const b = document.createElement("button"); b.type = "button"; b.textContent = row[0]; b.setAttribute("aria-pressed", row[0] === state.chosen); tr.cells[0].replaceChildren(b); tr.className = "pick"; tr.dataset.id = row[0]; tr.classList.toggle("on", row[0] === state.chosen); tr.onclick = () => pick(state.chosen === row[0] ? "" : row[0]); } });
   add("p", "「—」は計算できないか、採用基準を満たさない値です。IDを選ぶと、図で強調し、終末相の根拠を表示します。", "hint");
+  const lz = r.terminal, fits = r.spec.terminal_method === "none" ? [] : column(lz, "ID").map((_, i) => { const v = n => column(lz, n)[i], id = profileOf(lz, i), none = v("LZ_N") === null, taken = (wide.get(id)?.LAMZ ?? null) !== null;
+    return [id, v("LZ_N") ?? "—", v("LZ_START_H") ?? "—", v("LZ_END_H") ?? "—", none ? "—" : v("LZ_R2").toFixed(4), none ? "—" : v("LZ_ADJ_R2").toFixed(4), none ? "—" : v("LZ_SPAN").toFixed(1), none ? "—" : Math.LN2 / -v("LZ_SLOPE"), taken ? "採用" : none ? "計算不可" : "不採用"]; });
+  if (fits.length) { const few = fits.filter(f => f[1] === 3).length, box = add("details"), title = document.createElement("summary"), host = document.createElement("div"); host.className = "scroll"; host.id = "fits";
+    title.textContent = `終末相の根拠の一覧${few ? `（3点だけで計算：${few}${each}）` : ""}`; box.append(title, host);
+    table(host, ["ID", "点数", ["開始", "h"], ["終了", "h"], "R²", ["R²", "自由度調整済み"], ["区間幅", "半減期の倍数"], ["t½", "h"], "判定"], fits, { label: "終末相の根拠の一覧" }); box.ontoggle = () => { if (box.open && !box.querySelector(".hint")) hintScroll(host); }; }
   const s = r.summary, stats = ["N", "平均", "SD", "算術CV%", "幾何平均", "幾何CV%", "中央値", "最小", "最大"];
   for (const stratum of new Set(group.values())) { const label = stratum ? `要約：${stratum}` : "要約", total = [...group.values()].filter(v => v === stratum).length; add("h3", label);
     table(add("div", "", "scroll"), ["項目", ...heads], stats.map(n => [n === "N" ? "例数" : n, ...order.map(c => { const v = column(s, n)[column(s, "PARAMCD").findIndex((p, i) => p === c && (!stratum || stratumOf(s, i) === stratum))]; return n === "N" ? `${v ?? 0} / ${total}` : v ?? "—"; })]), { label }); }
   const left = new Map(); for (const c of order) { const who = [...wide].filter(([, v]) => v[c] === null).map(([id]) => id); if (who.length) { const k = who.length === wide.size ? (each === "例" ? "全例" : "すべて") : who.join("、"); left.set(k, [...(left.get(k) ?? []), NAMES[c] ?? c]); } }
   if (left.size) add("p", "要約に含まれない被験者：" + [...left].map(([who, what]) => `${who}（${what.join("、")}）`).join("／"), "hint");
-  for (const box of body.querySelectorAll(".scroll")) if (box.scrollWidth > box.clientWidth + 1) { const p = document.createElement("p"); p.className = "hint"; p.textContent = "右へスクロールすると、残りの項目が見られます。"; box.before(p); }
+  body.querySelectorAll(".scroll").forEach(hintScroll);
   add("p", "表は有効数字4桁です。CSVには計算したままの値と、使った条件、解析区間、除外理由を含む全列を出力します。Tmaxは平均を計算しません。", "hint");
 }
 function rulesOf(spec, to) {
@@ -149,21 +163,27 @@ function rulesOf(spec, to) {
 }
 let rReady;
 $("run").onclick = async () => {
-  if (state.busy) return; let spec, to, rules;
-  try { if (!state.input) throw new Error("データを準備しています。少し待ってからもう一度押してください。");
-    if (problem(state.input)) throw new Error(problem(state.input)); spec = specification(); to = aucTo(); rules = rulesOf(spec, to); }
-  catch (e) { $("run-note").className = "error"; $("run-note").textContent = e.message; return; }
+  if (state.busy) return; await state.loading; if (state.busy) return; let spec, to, rules;
+  const wrong = e => { $("run-note").className = "error"; $("run-note").textContent = e.message; };
+  const read = () => { if (!state.input) throw new Error("データを準備しています。少し待ってからもう一度押してください。");
+    if (problem(state.input)) throw new Error(problem(state.input)); spec = specification(); to = aucTo(); rules = rulesOf(spec, to); };
+  const lock = on => { state.busy = on; $("run").setAttribute("aria-disabled", on); }, freeze = on => all("#settings section").forEach(s => s.inert = on);
+  try { read(); } catch (e) { return wrong(e); }
+  // While R is still loading the controls stay usable; the values are read again when it is ready.
+  lock(true); $("run-note").className = "hint"; $("run-note").textContent = report.versions?.R ? "計算しています" : "計算の準備が終わりしだい実行します";
+  try { await rReady; await state.loading; read(); } catch (e) { lock(false); return wrong(new Error(message(e))); }
+  freeze(true); $("run-note").textContent = "計算しています";
   const key = currentKey(), input = state.input, dataset = state.dataset, sql = state.sql, t = performance.now();
-  state.busy = true; $("run").disabled = true; $("run-note").className = "hint"; $("run-note").textContent = report.versions ? "計算しています" : "計算の準備が終わりしだい実行します";
-  try { await rReady; const r = await runNca(input, spec, to, rules.csv); if (input !== state.input) throw new Error("計算中にデータが変わりました。もう一度実行してください。"); state.result = { ...r, dataset, sql, spec, to, used: rules.text }; state.key = key; state.old = false; paintResult(state.result); mark(); paintChart(); explain(); $("reset-note").hidden = true; const points = $("nca-body").querySelectorAll(".notice li, p.notice").length; $("run-note").textContent = `計算しました（${((performance.now() - t) / 1000).toFixed(1)}秒）${points ? `。確認が必要な点が${points}件あります` : ""}`;
+  try { const r = await runNca(input, spec, to, rules.csv); state.result = { ...r, dataset, sql, spec, to, used: rules.text, at: new Date() }; state.key = key; state.old = false; paintResult(state.result); mark(); paintChart(); explain(); $("reset-note").hidden = true; const points = state.result.points; $("run-note").textContent = `計算しました（${((performance.now() - t) / 1000).toFixed(1)}秒）${points ? `。確認が必要な点が${points}件あります` : ""}`;
     const chart = $("chart-section"), stuck = getComputedStyle(chart).position === "sticky"; document.documentElement.style.scrollPaddingTop = stuck ? chart.offsetHeight + 10 + "px" : "";
     $("nca-section").scrollIntoView({ block: "start" }); }
   catch (e) { report.errors.push(message(e)); $("run-note").className = "error"; $("run-note").textContent = "計算できませんでした。" + message(e); }
-  finally { state.busy = false; $("run").disabled = false; }
+  finally { freeze(false); lock(false); }
 };
 function save(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
-$("save-csv").onclick = () => save(`nca_${state.result.dataset}.csv`, state.result.csv + "\n", "text/csv;charset=utf-8");
-$("save-spec").onclick = () => save(`nca_${state.result.dataset}_conditions.json`, JSON.stringify({ dataset: state.result.dataset, sql: state.result.sql, specification: state.result.spec, additional_auc_to_h: state.result.to, versions: report.versions }, null, 2), "application/json");
+const fileName = () => { const d = state.result.at, two = n => String(n).padStart(2, "0"); return `nca_${state.result.dataset}_${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`; };
+$("save-csv").onclick = () => save(`${fileName()}.csv`, state.result.csv + "\n", "text/csv;charset=utf-8");
+$("save-spec").onclick = () => save(`${fileName()}_conditions.json`, JSON.stringify({ dataset: state.result.dataset, sql: state.result.sql, specification: state.result.spec, additional_auc_to_h: state.result.to, versions: report.versions }, null, 2), "application/json");
 
 function compare(actual, reference) {
   const want = restore(reference), out = { cells: 0, exact: 0, max: 0, wrong: 0, first: "" }, bad = text => { out.wrong++; out.first ||= text; };
@@ -185,9 +205,10 @@ $("check").onclick = async () => {
   catch (e) { report.errors.push(message(e)); $("check-note").textContent = "照合できませんでした。" + message(e); } finally { $("check").disabled = false; }
 };
 
-for (const [k, [title, note]] of Object.entries(DATA)) { const l = document.createElement("label"), i = document.createElement("input"), s = document.createElement("small"); Object.assign(i, { type: "radio", name: "dataset", value: k, checked: k === "oral", disabled: true }); s.textContent = note; l.append(i, title, s); $("datasets").append(l); i.onchange = () => choose(k); }
-$("sql").value = DEFAULT_SQL; $("apply-sql").onclick = () => applySql($("sql").value); $("reset-sql").onclick = () => { $("sql").value = DEFAULT_SQL; if (state.input) applySql(DEFAULT_SQL); };
-all("[data-sql]").forEach(b => b.onclick = () => { $("sql").value = b.dataset.sql; if (state.input) applySql(b.dataset.sql); });
+for (const [k, [title, note]] of Object.entries(DATA)) { const l = document.createElement("label"), i = document.createElement("input"), s = document.createElement("small"); Object.assign(i, { type: "radio", name: "dataset", value: k, checked: k === "oral", disabled: true }); s.textContent = note; l.append(i, title, s); $("datasets").append(l); i.onchange = () => loading(choose(k)); }
+$("reset-conditions").onclick = () => { resetConditions(); $("reset-note").hidden = true; $("run-note").className = "hint"; $("run-note").textContent = "条件を初期値に戻しました。"; };
+$("sql").value = DEFAULT_SQL; $("apply-sql").onclick = () => loading(applySql($("sql").value)); $("reset-sql").onclick = () => { $("sql").value = DEFAULT_SQL; if (state.input) loading(applySql(DEFAULT_SQL)); };
+all("[data-sql]").forEach(b => b.onclick = () => { $("sql").value = b.dataset.sql; if (state.input) loading(applySql(b.dataset.sql)); });
 const sync = () => { const mode = $("end_mode").value; $("end-fields").hidden = mode === "last"; all(".cut").forEach(e => e.hidden = mode !== "fixed");
   $("end-note").textContent = mode === "fixed" ? "t½とAUCinfも、この時刻までの採血だけで計算します。" : "t½やAUCinfは全採血で計算し、0 hからこの時刻までのAUCを加えます。"; $("terminal-box").hidden = !$("terminal").checked; paintChart(); mark(); };
 $("settings").addEventListener("input", e => { if (!e.target.closest("#sql-box,#datasets")) sync(); }); $("subject").onchange = e => pick(e.target.value); $("stratum").onchange = e => { state.stratum = e.target.value; listSubjects(); pick(state.chosen); };
@@ -195,7 +216,7 @@ all("[data-scale]").forEach(b => b.onclick = () => { state.scale = b.dataset.sca
 let width = 0; new ResizeObserver(([e]) => { if (Math.abs(e.contentRect.width - width) > 1) { width = e.contentRect.width; paintChart(); } }).observe($("chart"));
 const status = (text, cls = "") => { $("status").textContent = text; $("status").className = "status " + cls; };
 sync();
-rReady = startR(text => status(text)).then(v => { report.versions = { ...report.versions, ...v }; report.times.r = (performance.now() - began) / 1000; });
+rReady = startR(text => status(text + "（初回は約50 MBを読み込みます）")).then(v => { report.versions = { ...report.versions, ...v }; report.times.r = (performance.now() - began) / 1000; });
 rReady.catch(() => {});
 try {
   const tables = await fetch("data/tables.json", { cache: "no-cache" }).then(r => r.json());
