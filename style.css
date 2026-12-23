@@ -40,4 +40,5 @@ h3{font-size:14px;margin:20px 0 4px}.notice{padding:10px 13px;border-left:4px so
 #nca-body table{font-size:12px}#nca-body :is(th,td){padding:7px 5px}#nca-body thead small{font-size:10px}
 main{grid-template-columns:minmax(0,1fr);padding:14px 12px 40px}.top{padding:12px}.run{z-index:2}}
 @media(prefers-reduced-motion:no-preference){.profile{transition:opacity .15s}}
+.start-line{stroke-dasharray:3 3}
 #fits td{text-align:right}

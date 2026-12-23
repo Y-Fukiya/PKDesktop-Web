@@ -34,6 +34,11 @@ web_nca <- function(data, specification, auc_to = NULL) {
       data.frame(LZ_N = number(fit$n_points), LZ_START_H = number(fit$start_h), LZ_END_H = number(fit$end_h), LZ_R2 = number(x$r.squared), LZ_ADJ_R2 = number(x$adj.r.squared),
         LZ_SPAN = number(x$span.ratio), LZ_LOG_INTERCEPT = number(x$intercept), LZ_SLOPE = number(x$slope), LZ_ISSUE = text_or(unique(c(g$terminal$reason, g$terminal$quality_reasons)))))
   }))
+  # The two samples behind a back-extrapolated C0; the columns exist only with that method.
+  if (identical(s$c0_method, "backextrap")) terminal <- cbind(terminal, do.call(rbind, lapply(value$trace$groups, function(g) {
+    x <- g$c0_extrapolation; at <- if (is.null(x)) c(NA_real_, NA_real_) else as.numeric(x$time_h)
+    data.frame(C0_FROM_H = at[1L], C0_TO_H = at[2L], C0_SLOPE = if (is.null(x)) NA_real_ else as.numeric(x$slope))
+  })))
   # BLQ samples with quantified samples on both sides matter most when BLQ counts as zero.
   audit <- value$trace$rows
   between <- do.call(rbind, lapply(value$trace$groups, function(g) {
@@ -47,8 +52,9 @@ web_nca <- function(data, specification, auc_to = NULL) {
 }
 # rules: the conditions behind the values, repeated on every row so the file stands alone.
 web_csv <- function(data, terminal, rules = list()) {
-  keys <- setdiff(names(terminal), grep("^LZ_", names(terminal), value = TRUE)); key <- function(d) do.call(paste, c(lapply(d[keys], as.character), sep = "\r"))
+  keys <- setdiff(names(terminal), grep("^(LZ|C0)_", names(terminal), value = TRUE)); key <- function(d) do.call(paste, c(lapply(d[keys], as.character), sep = "\r"))
   extra <- terminal[match(key(data), key(terminal)), setdiff(names(terminal), c(keys, "LZ_ISSUE")), drop = FALSE]
-  extra[!data$PARAMCD %in% c("LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", "CLFO", "VZFO"), ] <- NA
+  extra[!data$PARAMCD %in% c("LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", "AUCPBEO", "CLFO", "VZFO", "CLO", "VZO"), grep("^LZ_", names(extra))] <- NA
+  extra[data$PARAMCD %in% c("CMAX", "TMAX", "LAMZ", "LAMZHL"), grep("^C0_", names(extra))] <- NA
   data <- cbind(data, extra); for (name in names(rules)) data[[name]] <- rules[[name]]
   path <- tempfile(); on.exit(unlink(path)); pk_write_csv(data, path); paste(readLines(path, encoding = "UTF-8"), collapse = "\n") }

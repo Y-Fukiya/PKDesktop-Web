@@ -1195,7 +1195,8 @@
         "enum": [
           "none",
           "zero",
-          "predose"
+          "predose",
+          "backextrap"
         ]
       },
       "all_blq_policy": {
@@ -1492,7 +1493,9 @@
             "CLFOWT",
             "VZFOWT",
             "CLFOBSA",
-            "VZFOBSA"
+            "VZFOBSA",
+            "CLO",
+            "VZO"
           ]
         }
       },

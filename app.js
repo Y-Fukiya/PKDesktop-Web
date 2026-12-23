@@ -1,12 +1,12 @@
-import { startDuck, openTable, runSql, startR, runNca } from "./engine.js?v=4";
-import { draw, short } from "./chart.js?v=4";
+import { startDuck, openTable, runSql, startR, runNca } from "./engine.js?v=5";
+import { draw, short } from "./chart.js?v=5";
 const $ = id => document.getElementById(id), all = q => [...document.querySelectorAll(q)];
 const DATA = {
   oral: ["経口・単回投与", "12例、100 mg、48 hまで"],
   lowdose: ["経口・低用量（BLQと欠測あり）", "8例、5 mg。全点BLQの例、時刻・濃度の欠測を含む"],
   iv: ["静注ボーラス", "6例、50 mg。投与直後（0 h）の採血なし"] };
-const NAME = { CMAX: "Cmax", TMAX: "Tmax", AUCLST: "AUClast", AUCINT: "AUCINT", LAMZ: "λz", LAMZHL: "t½", AUCIFO: "AUCinf", AUCPEO: "外挿率", CLFO: "CL/F", VZFO: "Vz/F" };
-const ORDER = ["CMAX", "TMAX", "AUCLST", "AUCINT", "LAMZHL", "AUCIFO", "AUCPEO", "CLFO", "VZFO", "LAMZ"];
+const NAME = { CMAX: "Cmax", TMAX: "Tmax", AUCLST: "AUClast", AUCINT: "AUCINT", LAMZ: "λz", LAMZHL: "t½", AUCIFO: "AUCinf", AUCPEO: "外挿率", CLFO: "CL/F", VZFO: "Vz/F", C0: "C0", AUCPBEO: "逆外挿率", CLO: "CL", VZO: "Vz" };
+const ORDER = ["CMAX", "TMAX", "C0", "AUCLST", "AUCINT", "LAMZHL", "AUCIFO", "AUCPEO", "AUCPBEO", "CLFO", "VZFO", "CLO", "VZO", "LAMZ"];
 const GROUPS = { STUDYID: "試験", PERIOD: "投与期", ANALYTE: "測定対象" };
 const DEFAULT_SQL = "SELECT *\nFROM data\nORDER BY ID, TIME_H";
 const state = { vary: [], stratum: "", keys: new Map(), dataset: "oral", sql: DEFAULT_SQL, input: null, result: null, key: "", scale: "linear", chosen: "", busy: false };
@@ -32,9 +32,10 @@ function specification() {
     c0_method: $("c0_method").value, auc_method: $("auc_method").value, terminal_method: "none", dosing_context: "single", dose_history_confirmed: true,
     terminal_min_r_squared: .9, terminal_min_span_ratio: 2, aucinf_max_extrap_pct: 20, terminal_qc_action: "withhold" };
   if ($("terminal").checked) Object.assign(s, { terminal_method: "auto", terminal_min_r_squared: number("r2"), terminal_min_span_ratio: number("span"), aucinf_max_extrap_pct: number("extrap") });
-  // CL/F and Vz/F need an actual oral dose.
-  if ($("terminal").checked && ["DOSE_MG", "DOSE_UNIT", "ROUTE"].every(n => state.input.names.includes(n)) && column(state.input, "ROUTE").every(v => v === "ORAL"))
-    Object.assign(s, { dose: { amount_column: "DOSE_MG", unit_column: "DOSE_UNIT", basis: "absolute", meaning: "actual_administered", reference: "declared_profile", route_column: "ROUTE", extravascular_values: ["ORAL"] }, derived_parameters: ["CLFO", "VZFO"] });
+  // CL/F and Vz/F need an actual oral dose, CL and Vz an intravenous one.
+  const route = $("terminal").checked && ["DOSE_MG", "DOSE_UNIT", "ROUTE"].every(n => state.input.names.includes(n)) ? new Set(column(state.input, "ROUTE")) : new Set(), only = v => route.size === 1 && route.has(v);
+  if (only("ORAL") || only("INTRAVENOUS BOLUS"))
+    Object.assign(s, { dose: { amount_column: "DOSE_MG", unit_column: "DOSE_UNIT", basis: "absolute", meaning: "actual_administered", reference: "declared_profile", route_column: "ROUTE", extravascular_values: only("ORAL") ? ["ORAL"] : [] }, derived_parameters: only("ORAL") ? ["CLFO", "VZFO"] : ["CLO", "VZO"] });
   if ($("end_mode").value === "fixed") { s.end = number("end"); const t = number("tolerance"); if (t > 0) s.end_tolerance_h = t; if ($("aucint").checked) s.include_aucint = true; }
   return s;
 }
@@ -61,10 +62,21 @@ function paintChart() {
   const points = id.map((v, i) => ({ id: v, key: profileOf(t, i), s: stratumOf(t, i), t: time[i], c: conc[i], blq: blq?.[i] === "Y" })).filter(p => p.s === state.stratum);
   const end = $("end_mode").value !== "last" ? Number($("end").value) : 0;
   const fit = state.chosen && state.result && !state.old ? terminalOf(state.chosen) : null;
-  $("terminal-note").hidden = !state.result || state.old; $("terminal-note").textContent = fit?.text ?? (state.chosen ? `${state.chosen}の終末相は計算していません。` : "被験者を選ぶと、終末相の根拠を表示します。");
-  const { hidden } = draw($("chart"), points, { log: state.scale === "log", chosen: state.chosen, end, partial: $("end_mode").value === "plus", tall: innerHeight >= 850, unit: unit?.find(Boolean) ?? "", fit: fit?.points ? { ...fit, points: new Set(points.filter(p => p.key === state.chosen && p.c > 0 && p.t >= fit.start && p.t <= fit.end).map(p => p.t)) } : null, onPick: key => pick(key) });
+  $("terminal-note").hidden = !state.result || state.old; $("terminal-note").textContent = state.chosen && !$("terminal-note").hidden ? reasoning(state.chosen) : "被験者を選ぶと、終末相の根拠を表示します。";
+  const starts = state.result && !state.old ? startsOf().filter(s => points.some(p => p.key === s.key)) : [];
+  const { hidden } = draw($("chart"), points, { log: state.scale === "log", chosen: state.chosen, end, starts, partial: $("end_mode").value === "plus", tall: innerHeight >= 850, unit: unit?.find(Boolean) ?? "", fit: fit?.points ? { ...fit, points: new Set(points.filter(p => p.key === state.chosen && p.c > 0 && p.t >= fit.start && p.t <= fit.end).map(p => p.t)) } : null, onPick: key => pick(key) });
   const count = points.some(p => p.blq);
-  $("chart-note").textContent = [fit?.points ? (state.scale === "log" ? "破線と白丸は、終末相の回帰直線と使った点です。" : "「対数」にすると、終末相の回帰直線を表示します。") : $("terminal-note").hidden ? "線は被験者1例ずつです。線を選ぶと強調します。" : "", hidden ? `${hidden}点は表示していません（${[count && "BLQ", points.some(p => p.t === null) && "時刻の欠測", points.some(p => p.c === null && !p.blq) && "濃度の欠測", state.scale === "log" && points.some(p => p.c === 0) && "対数で表せない0"].filter(Boolean).join("、")}）。` : ""].join("");
+  $("chart-note").textContent = [fit?.points ? (state.scale === "log" ? "破線と白丸は、終末相の回帰直線と使った点です。" : "「対数」にすると、終末相の回帰直線を表示します。") : $("terminal-note").hidden ? "線は被験者1例ずつです。線を選ぶと強調します。" : "", starts.some(s => s.key === state.chosen) ? "0 hの白丸と点線は、逆外挿したC0です。" : "", hidden ? `${hidden}点は表示していません（${[count && "BLQ", points.some(p => p.t === null) && "時刻の欠測", points.some(p => p.c === null && !p.blq) && "濃度の欠測", state.scale === "log" && points.some(p => p.c === 0) && "対数で表せない0"].filter(Boolean).join("、")}）。` : ""].join("");
+}
+// Back-extrapolated starting values, one per profile that has one.
+function startsOf() {
+  const t = state.result.terminal; if (!t.names.includes("C0_SLOPE")) return []; const d = state.result.data;
+  const value = (key, code) => column(d, "AVAL")[column(d, "PARAMCD").findIndex((c, i) => c === code && profileOf(d, i) === key)] ?? null;
+  return column(t, "C0_SLOPE").map((slope, i) => { const key = profileOf(t, i); return { key, slope, from: column(t, "C0_FROM_H")[i], to: column(t, "C0_TO_H")[i], value: slope === null ? null : value(key, "C0"), share: value(key, "AUCPBEO"), unit: column(d, "AVALU")[column(d, "PARAMCD").indexOf("C0")] }; }).filter(s => s.value !== null);
+}
+function reasoning(id) {
+  const s = startsOf().find(s => s.key === id), text = terminalOf(id)?.text ?? `${id}の終末相は計算していません。`;
+  return s ? `${text}${text.endsWith("。") ? "" : "。"}C0：${short(s.from)}〜${short(s.to)} hの2点から逆外挿して${short(s.value)} ${s.unit}${s.share === null ? "" : `（逆外挿した部分はAUCinfの${short(s.share)}%）`}` : text;
 }
 function terminalOf(id) {
   const t = state.result.terminal, i = column(t, "ID").findIndex((_, k) => profileOf(t, k) === id); if (i < 0) return null;
@@ -82,7 +94,7 @@ function explain() {
   all("tr.why").forEach(r => r.remove()); const row = all("tr.pick").find(r => r.dataset.id === state.chosen); if (!row || state.old) return;
   // On a phone the chart is off screen, so the reasoning opens under the chosen row.
   const tr = document.createElement("tr"), td = tr.insertCell(), box = document.createElement("div"), go = document.createElement("button"); tr.className = "why"; td.colSpan = row.cells.length;
-  go.type = "button"; go.textContent = "図を見る"; go.onclick = () => $("chart-section").scrollIntoView(); box.append(terminalOf(state.chosen)?.text ?? `${state.chosen}の終末相は計算していません。`, go); td.append(box); row.after(tr);
+  go.type = "button"; go.textContent = "図を見る"; go.onclick = () => $("chart-section").scrollIntoView(); box.append(reasoning(state.chosen), go); td.append(box); row.after(tr);
 }
 function pick(key) { state.chosen = key; if (key && state.keys.get(key) && state.keys.get(key).stratum !== state.stratum) { state.stratum = state.keys.get(key).stratum; listSubjects(); } $("subject").value = key; all("tr.pick").forEach(r => r.classList.toggle("on", r.dataset.id === key)); all("tr.pick").forEach(r => r.querySelector("button").setAttribute("aria-pressed", r.dataset.id === key)); paintChart(); explain(); }
 async function loadInput() {
@@ -106,16 +118,17 @@ async function applySql(text) {
   const before = state.sql; $("sql-error").hidden = true; $("apply-sql").disabled = true;
   try { state.sql = text; await loadInput(); } catch (e) { state.sql = before; $("sql-error").textContent = message(e); $("sql-error").hidden = false; } finally { $("apply-sql").disabled = false; }
 }
-function resetConditions() {
+const defaultC0 = name => name === "iv" ? "backextrap" : "none";
+function resetConditions(name = state.dataset) {
   // Conditions chosen for one dataset can be wrong for the next, so each starts from the defaults.
-  const controls = all("#settings section:nth-of-type(2) :is(select,input)"), initial = e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.tagName === "SELECT" ? e.selectedIndex === 0 : e.value === e.defaultValue;
-  const same = controls.every(initial);
-  for (const e of controls) e.type === "checkbox" ? e.checked = e.defaultChecked : e.tagName === "SELECT" ? e.selectedIndex = 0 : e.value = e.defaultValue;
+  const controls = all("#settings section:nth-of-type(2) :is(select,input)"), initial = e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.id === "c0_method" ? e.value === firstC0 : e.tagName === "SELECT" ? e.selectedIndex === 0 : e.value === e.defaultValue;
+  const firstC0 = defaultC0(state.dataset), nextC0 = defaultC0(name), same = controls.every(initial);
+  for (const e of controls) e.type === "checkbox" ? e.checked = e.defaultChecked : e.id === "c0_method" ? e.value = nextC0 : e.tagName === "SELECT" ? e.selectedIndex = 0 : e.value = e.defaultValue;
   sync(); return same;
 }
 async function choose(name) {
-  $("reset-note").hidden = resetConditions();
-  $("c0_method").options[1].disabled = name === "iv"; $("c0-note").hidden = name !== "iv";
+  $("reset-note").hidden = resetConditions(name);
+  $("c0_method").options[1].disabled = name === "iv"; $("c0_method").options[2].disabled = name !== "iv"; $("c0-note").hidden = name !== "iv";
   state.dataset = name; state.sql = DEFAULT_SQL; $("sql").value = DEFAULT_SQL; $("sql-error").hidden = true; await openTable(name); await loadInput(); }
 
 function hintScroll(box) { if (box.scrollWidth <= box.clientWidth + 1) return; const p = document.createElement("p"); p.className = "hint"; p.textContent = "右へスクロールすると、残りの項目が見られます。"; box.before(p); }
@@ -130,14 +143,14 @@ function paintResult(r) {
   const keys = ["ID", ...Object.keys(GROUPS)].filter(n => d.names.includes(n)), byLine = new Map(ids.map((_, i) => [keys.map(n => `${n}=${column(d, n)[i]}`).join(" / "), profileOf(d, i)]));
   const notes = new Map(); column(r.notes, "TEXT").forEach((text, i) => { const id = byLine.get(column(r.notes, "PROFILE")[i]) ?? column(r.notes, "ID")[i]; if (!notes.has(text)) notes.set(text, []); if (id) notes.get(text).push(id); });
   // Unnamed lines only repeat the subject-level ones, and "no AUCinf" follows from "no AUClast".
-  if ([...notes.values()].some(who => who.length)) for (const [text, who] of [...notes]) if (!who.length || text.endsWith("AUClastを計算できません") || text.startsWith("CLFO・VZFO：採用可能な")) notes.delete(text);
+  if ([...notes.values()].some(who => who.length)) for (const [text, who] of [...notes]) if (!who.length || text.endsWith("AUClastを計算できません") || /^(CLFO・VZFO|CLO・VZO)：採用可能な/.test(text)) notes.delete(text);
   const noStart = [...notes.keys()].some(text => text.includes("解析開始時点の濃度がありません"));
   const people = who => who.length === wide.size && who.length > 1 ? (each === "例" ? "全例：" : "すべて：") : who.length > 4 ? `${wide.size}${each}中${who.length}${each}：` : who.length ? who.join("、") + "：" : "";
   const middle = column(r.between, "ID"), zeroed = middle.length > 0 && r.spec.blq === "zero", points = notes.size + (zeroed ? 1 : 0); r.points = points;
   if (points) { const box = add("details", "", "notice"), title = document.createElement("summary"), list = document.createElement("ul"); title.textContent = `確認が必要な点：${points}件`; box.append(title, list); box.open = zeroed;
     if (zeroed) { const li = document.createElement("li"); li.textContent = `${middle.map((_, i) => `${profileOf(r.between, i)}の${short(column(r.between, "TIME_H")[i])} h`).join("、")}は、前後が定量値のBLQです。0として計算したため、AUCが低く出るおそれがあります。投与前だけを0にするには、BLQを「除外する」、投与時の濃度を「0とする」にしてください。`; list.append(li); }
-    for (const [text, who] of notes) { const li = document.createElement("li"); li.title = who.join("、"); li.textContent = people(who) + text.replace("。投与基準から解析する場合はC0補完方針を選択してください", "").replace(/\b(CMAX|TMAX|AUCLST|AUCINT|LAMZHL|LAMZ|AUCIFO|AUCPEO|CLFO|VZFO)\b/g, c => c === "AUCPEO" ? "AUCinfの外挿率" : NAMES[c]); list.append(li); } }
-  if (noStart) add("p", state.dataset === "iv" ? "静注ボーラスの0 hの濃度は、逆外挿で求めるのが一般的です。このデモは逆外挿に対応していないため、AUCを出していません。" : "投与前の濃度を0とみなしてよい場合は、「投与時の濃度（C0）がないとき」を「0とする」にすると計算できます。", "notice");
+    for (const [text, who] of notes) { const li = document.createElement("li"); li.title = who.join("、"); li.textContent = people(who) + text.replace("。投与基準から解析する場合はC0補完方針を選択してください", "").replace(/\b(CMAX|TMAX|AUCLST|AUCINT|LAMZHL|LAMZ|AUCIFO|AUCPEO|AUCPBEO|CLFO|VZFO|CLO|VZO)\b/g, c => c === "AUCPEO" ? "AUCinfの外挿率" : NAMES[c]); list.append(li); } }
+  if (noStart) add("p", state.dataset === "iv" ? "静注ボーラスでは、「投与時の濃度（C0）がないとき」を「最初の2点から逆外挿する」にするとAUCを計算できます。" : "投与前の濃度を0とみなしてよい場合は、「投与時の濃度（C0）がないとき」を「0とする」にすると計算できます。", "notice");
   const gap = column(r.gaps, "AFTER"); if (gap.length) { const need = Math.ceil(Number(((Math.max(...gap) - Number($("end").value)) * 100).toFixed(6))) / 100; add("p", `終了直後の採血も含めるには、終了後の許容幅を${need} h以上にします。試験で決めた採血の許容時間に合わせてください。`, "notice"); }
   add("h3", "被験者ごとの値"); table(add("div", "", "scroll"), [state.vary.length ? "ID（解析単位）" : "ID", ...heads], [...wide].map(([id, v]) => [id, ...order.map(c => v[c] ?? "—")]), { label: "被験者ごとの値", row: (tr, row) => { const b = document.createElement("button"); b.type = "button"; b.textContent = row[0]; b.setAttribute("aria-pressed", row[0] === state.chosen); tr.cells[0].replaceChildren(b); tr.className = "pick"; tr.dataset.id = row[0]; tr.classList.toggle("on", row[0] === state.chosen); tr.onclick = () => pick(state.chosen === row[0] ? "" : row[0]); } });
   add("p", "「—」は計算できないか、採用基準を満たさない値です。IDを選ぶと、図で強調し、終末相の根拠を表示します。", "hint");
@@ -157,7 +170,7 @@ function paintResult(r) {
 function rulesOf(spec, to) {
   const off = spec.terminal_method === "none", pickText = id => $(id).selectedOptions[0].textContent, people = new Set(column(state.input, "ID")).size;
   return { text: [`${DATA[state.dataset][0]}${state.changed ? "（SQLで加工）" : ""} ${people}例`, `AUC ${spec.auc_method === "linear" ? "線形" : "上昇線形・下降対数"}`, spec.end === null ? "最終観測まで" + (to ? `＋0〜${to} hのAUC` : "") : `${spec.end} hで打ち切り（許容幅${spec.end_tolerance_h ?? 0} h）`,
-      `C0は${pickText("c0_method")}`, `BLQは${pickText("blq")}`, off ? "終末相なし" : `終末相 R² ${spec.terminal_min_r_squared}以上・半減期の${spec.terminal_min_span_ratio}倍以上・外挿${spec.aucinf_max_extrap_pct}%以下`].join("、"),
+      `C0は${spec.c0_method === "backextrap" ? "最初の2点から逆外挿" : pickText("c0_method")}`, `BLQは${pickText("blq")}`, off ? "終末相なし" : `終末相 R² ${spec.terminal_min_r_squared}以上・半減期の${spec.terminal_min_span_ratio}倍以上・外挿${spec.aucinf_max_extrap_pct}%以下`].join("、"),
     csv: { COND_DATASET: state.dataset, COND_SQL: state.changed ? state.sql.replace(/\s+/g, " ").trim() : "", COND_C0: spec.c0_method, COND_BLQ: spec.blq, COND_END_TOLERANCE_H: spec.end_tolerance_h ?? 0, COND_AUC_TO_H: to ?? "",
       COND_TERMINAL: spec.terminal_method, COND_MIN_R2: off ? "" : spec.terminal_min_r_squared, COND_MIN_SPAN: off ? "" : spec.terminal_min_span_ratio, COND_MAX_EXTRAP_PCT: off ? "" : spec.aucinf_max_extrap_pct } };
 }

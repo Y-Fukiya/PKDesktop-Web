@@ -392,7 +392,7 @@ desktop_nca_specification <- function(data, specification) {
     (!nzchar(s[[name]]) || s[[name]] %in% names(data)), paste("列を確認してください：", name))
   choices <- list(predose_qc_lloq_source = c("", "column", "constant"), time_unit = c("h", "min", "day"), blq = c("exclude", "zero", "as_recorded"),
     flag_convention = c("strict", "y_blank"), scope = c("all", "ss"),
-    all_blq_policy = c("missing", "zero"), c0_method = c("none", "zero", "predose"), auc_method = c("linear", "lin up/log down"))
+    all_blq_policy = c("missing", "zero"), c0_method = c("none", "zero", "predose", "backextrap"), auc_method = c("linear", "lin up/log down"))
   for (name in names(choices)) pk_assert(scalar(s[[name]]) && s[[name]] %in% choices[[name]], paste("設定を確認してください：", name))
   pk_assert(scalar(s$concentration_unit), "濃度単位を指定してください。")
   pk_assert(is.null(s$predose_qc_lloq_value) || (is.atomic(s$predose_qc_lloq_value) && length(s$predose_qc_lloq_value) == 1L), "投与前QCのLLOQ定数は単一の値です。")
@@ -470,9 +470,10 @@ desktop_nca_preflight <- function(data, s) {
   concentration <- desktop_pk_numeric(data[[s$concentration]])$value
   mdv <- flag(s$mdv_column)
   keep <- !mdv & !flag(s$blq_column) & !is.na(concentration) & concentration > 0
+  started <- !mdv & !is.na(concentration) & !(s$blq == "exclude" & flag(s$blq_column)) # a kept starting value, even zero
   if (identical(s$scope, "ss") && "SSNCAFL" %in% names(data)) keep <- keep & flag("SSNCAFL")
   next_dose <- if ("NCA_NEXT_DOSE_H" %in% names(data)) desktop_pk_numeric(data$NCA_NEXT_DOSE_H)$value else rep(NA_real_, nrow(data))
-  gaps <- list(); iv <- 0L
+  gaps <- list(); iv <- 0L; blocked <- 0L
   for (g in unique(identity$group)) {
     rows <- which(identity$group == g)
     following <- next_dose[rows[1L]]
@@ -480,12 +481,33 @@ desktop_nca_preflight <- function(data, s) {
     if (!is.null(gap)) gaps[[length(gaps) + 1L]] <- c(list(label = as.character(data[[s$id]][rows[1L]])), gap)
     imputes <- s$c0_method %in% c("zero", "predose") && s$start == s$time_origin && any(keep[rows]) && !any(time[rows][!mdv[rows]] == s$time_origin, na.rm = TRUE)
     if (imputes && desktop_nca_iv_route(data, rows, s)) iv <- iv + 1L
+    if (identical(s$c0_method, "backextrap") && s$start == s$time_origin && any(keep[rows]) && !any(time[rows][started[rows]] == s$time_origin, na.rm = TRUE) &&
+        nzchar(desktop_nca_bolus_reason(data, rows, s))) blocked <- blocked + 1L
   }
-  list(profiles = length(unique(identity$group)), end_gaps = gaps, iv_c0 = iv)
+  list(profiles = length(unique(identity$group)), end_gaps = gaps, iv_c0 = iv, c0_blocked = blocked)
+}
+desktop_nca_route_column <- function(data, s) {
+  column <- c(s[["dose"]]$route_column, intersect(c("EXROUTE", "EX_EXROUTE", "ROUTE"), names(data)))
+  column[nzchar(column) & column %in% names(data)]
+}
+desktop_nca_bolus_reason <- function(data, rows, s) {
+  column <- desktop_nca_route_column(data, s)
+  bolus <- length(column) > 0L && all(vapply(rows, function(i) desktop_nca_iv_route(data, i, s), logical(1)))
+  if (bolus) "" else "Back-extrapolation of C0 requires an intravenous bolus route in the route column"
+}
+desktop_nca_backextrap <- function(time, concentration, quantifiable) {
+  fail <- function(reason) list(value = NA_real_, reason = reason)
+  order <- order(time); time <- time[order]; concentration <- concentration[order]; quantifiable <- quantifiable[order]
+  if (length(time) < 2L) return(fail("Back-extrapolation of C0 needs two samples after the dose"))
+  if (!all(quantifiable[1:2])) return(fail("Back-extrapolation of C0 needs the first two samples after the dose to be quantifiable"))
+  if (concentration[2L] >= concentration[1L]) return(fail("Concentrations do not decline over the first two samples after the dose; C0 is not back-extrapolated"))
+  slope <- (log(concentration[2L]) - log(concentration[1L])) / (time[2L] - time[1L])
+  value <- exp(log(concentration[1L]) - slope * time[1L])
+  if (!is.finite(value)) return(fail("Numeric overflow: the calculated value exceeds the supported range"))
+  list(value = value, reason = "", slope = slope, time_h = time[1:2], concentration = concentration[1:2])
 }
 desktop_nca_iv_route <- function(data, rows, s) {
-  column <- c(s[["dose"]]$route_column, intersect(c("EXROUTE", "EX_EXROUTE", "ROUTE"), names(data)))
-  column <- column[nzchar(column) & column %in% names(data)]
+  column <- desktop_nca_route_column(data, s)
   if (!length(column) || (s$infusion_end_h %||% 0) > 0) return(FALSE)
   route <- toupper(trimws(as.character(data[[column[1L]]][rows])))
   any(grepl("INTRAVEN|^I\\.?V\\.?( |$)|静注|静脈", route) & !grepl("INFUS|DRIP|点滴", route))
@@ -642,6 +664,7 @@ pkapp_nca <- function(data, specification) {
     STATUS = reason, REASON = reason, stringsAsFactors = FALSE)
   audit_reserved <- names(audit)
   params <- c(CMAX = "Max Conc", TMAX = "Time of CMAX", AUCLST = "AUC to Last Nonzero Conc")
+  if (s$c0_method == "backextrap") params <- c(params, C0 = "Initial Conc")
   if (s$start != s$time_origin) params <- c(params, AUCPART = "AUC from Selected Start to Tlast")
   if (s$include_aucproc) params <- c(params, AUCPROC = "AUC of Processed Profile")
   if (isTRUE(s$include_aucint)) params <- c(params, AUCINT = "AUC from T1 to T2")
@@ -650,7 +673,7 @@ pkapp_nca <- function(data, specification) {
     "PREDOSE_QC_STATUS", "PREDOSE_QC_SOURCE_ROW", "PREDOSE_QC_TIME_H", "PREDOSE_QC_CONC", "PREDOSE_QC_CMAX", "PREDOSE_QC_PCT", "PREDOSE_QC_THRESHOLD_PCT",
     "PREDOSE_QC_REASON", "PREDOSE_QC_LLOQ", "PREDOSE_QC_PCT_UPPER_BOUND", "PREDOSE_QC_LLOQ_SOURCE")
   if (!is.null(s$terminal_method) && s$terminal_method != "none")
-    reserved <- c(reserved, "LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", "TERMINAL_ELIGIBLE", "USE_TERMINAL", "TERMINAL_REASON")
+    reserved <- c(reserved, "LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", if (s$c0_method == "backextrap") "AUCPBEO", "TERMINAL_ELIGIBLE", "USE_TERMINAL", "TERMINAL_REASON")
   output_keys <- keys
   for (i in seq_along(keys)) {
     candidate <- keys[i]
@@ -687,10 +710,17 @@ pkapp_nca <- function(data, specification) {
     if (!nzchar(profile_error) && length(invalid)) profile_error <- paste("Invalid numeric data in source rows", paste(invalid, collapse = ", "))
     if (!nzchar(profile_error) && (anyDuplicated(source_time[actual]) || (all_blq && anyDuplicated(source_time[relevant]))))
       profile_error <- "Duplicate observation times within the analysis profile"
-    c0_index <- NA_integer_; c0_reason <- ""; synthetic <- NULL; interpolation_row <- integer()
+    c0_index <- NA_integer_; c0_reason <- ""; synthetic <- NULL; interpolation_row <- integer(); extrapolated <- NULL
     if (!nzchar(profile_error) && start == 0 && !any(source_time[actual] == s$time_origin) && s$c0_method != "none") {
       c0 <- NA_real_
-      if (s$c0_method == "zero") c0 <- 0 else {
+      if (s$c0_method == "zero") c0 <- 0 else if (s$c0_method == "backextrap") {
+        c0_reason <- desktop_nca_bolus_reason(data, all, s)
+        if (!nzchar(c0_reason)) {
+          first <- relevant[source_time[relevant] > s$time_origin & source_time[relevant] < (dose_review$next_h %||% Inf) & !missing_concentration[relevant]]
+          extrapolated <- desktop_nca_backextrap(source_time[first] - s$time_origin, concentration[first], quantifiable[first])
+          c0 <- extrapolated$value; c0_reason <- extrapolated$reason
+        }
+      } else {
         candidates <- all[valid[all] & source_time[all] < s$time_origin & s$time_origin - source_time[all] <= s$predose_window_h]
         if (length(candidates)) {
           latest <- candidates[source_time[candidates] == max(source_time[candidates])]
@@ -725,6 +755,15 @@ pkapp_nca <- function(data, specification) {
       if (start == 0) { values["AUCLST"] <- area$value; errors["AUCLST"] <- area$reason }
       else { errors["AUCLST"] <- "AUCLST must start at the dose reference; the selected interval starts later"; values["AUCPART"] <- area$value; errors["AUCPART"] <- area$reason }
       if (nzchar(c0_reason) && is.na(values["AUCLST"]) && start == 0) errors["AUCLST"] <- c0_reason
+      if (s$c0_method == "backextrap") {
+        at_dose <- actual[source_time[actual] == s$time_origin]
+        if (start != 0) errors["C0"] <- "C0 is not calculated when the analysis starts after the dose"
+        else if (!is.null(synthetic)) values["C0"] <- synthetic$CONC_USED
+        else if (length(at_dose) && quantifiable[at_dose]) values["C0"] <- concentration[at_dose]
+        else errors["C0"] <- if (nzchar(c0_reason)) c0_reason else "No quantifiable concentration at the dose time"
+        if (start == 0 && length(at_dose) && !quantifiable[at_dose] && !all_blq && !nzchar(desktop_nca_bolus_reason(data, all, s)))
+          profile_warning <- c(profile_warning, "A zero or BLQ value recorded at the dose time was kept as the starting value; AUC may be underestimated after an intravenous bolus")
+      }
       if (s$include_aucproc) {
         proc <- if (nzchar(area_error)) list(value = NA_real_, reason = area_error) else desktop_nca_area(profile_time, profile_conc, start, proc_last, options)
         values["AUCPROC"] <- proc$value; errors["AUCPROC"] <- proc$reason
@@ -739,7 +778,7 @@ pkapp_nca <- function(data, specification) {
         fixed_last <- if (length(usable)) max(source_time[usable]) - s$time_origin else NA_real_
         fixed <- if (anyDuplicated(points)) list(value = NA_real_, reason = "Duplicate observation times within the analysis profile")
           else desktop_nca_aucint(points, levels, start, end, fixed_last, s$auc_method, options)
-        values["AUCINT"] <- fixed$value; errors["AUCINT"] <- fixed$reason
+        values["AUCINT"] <- fixed$value; errors["AUCINT"] <- if (nzchar(c0_reason) && is.na(fixed$value) && start == 0 && s$c0_method == "backextrap") c0_reason else fixed$reason
         if (is.finite(fixed$value) && !any(points == end)) {
           neighbour <- later[which.min(source_time[later])]
           if (length(neighbour) && !any(source_time[actual[within]] > s$end)) interpolation_row <- neighbour
@@ -770,7 +809,11 @@ pkapp_nca <- function(data, specification) {
       }
       if (!is.null(desktop_nca_end_gap(source_time[all], quantifiable[all], s$start, s$end, desktop_nca_end_limit(s), dose_review$next_h)))
         profile_warning <- c(profile_warning, "The sample nearest to the analysis end is after the end and was not used; AUC to the last quantifiable time stops at an earlier sample")
-      if (!is.null(synthetic) && !all_blq && desktop_nca_iv_route(data, all, s))
+      if (!is.null(extrapolated) && !is.null(synthetic) && !all_blq) {
+        extrapolated$area <- desktop_nca_area(profile_time, profile_conc, 0, extrapolated$time_h[1L], options)$value
+        if (!all(grepl("BOLUS|ボーラス|急速|PUSH", toupper(as.character(data[[desktop_nca_route_column(data, s)[1L]]][all])))))
+          profile_warning <- c(profile_warning, "C0 was back-extrapolated although the route does not state a bolus; do not use it for an infusion")
+      } else if (!is.null(synthetic) && !all_blq && desktop_nca_iv_route(data, all, s))
         profile_warning <- c(profile_warning, "C0 was imputed for an intravenous dose without back-extrapolation; AUC may be underestimated after an intravenous bolus")
     } else errors[] <- profile_error
     qc_rows <- all[scope[all] & !original_mdv[all] & parsed_time$error[all] == ""]
@@ -818,7 +861,7 @@ pkapp_nca <- function(data, specification) {
     status <- if (nzchar(profile_error) || sum(!is.na(values)) == 0L) "excluded" else if (anyNA(values)) "partial" else if (length(profile_warning)) "review" else "ok"
     prefix <- identity$identities[rep(all[1], length(params)), , drop = FALSE]; names(prefix) <- output_keys
     result <- data.frame(PARAMCD = names(params), PARAM = unname(params), AVAL = unname(values),
-      AVALU = ifelse(names(params) == "CMAX", if (nzchar(unit)) unit else NA_character_, ifelse(names(params) == "TMAX", "h", if (nzchar(unit)) paste0("h*", unit) else NA_character_)),
+      AVALU = ifelse(names(params) %in% c("CMAX", "C0"), if (nzchar(unit)) unit else NA_character_, ifelse(names(params) == "TMAX", "h", if (nzchar(unit)) paste0("h*", unit) else NA_character_)),
       NCA_START_H = start, NCA_END_H = end, FIRST_OBS_H = if (length(actual)) min(source_time[actual]) - s$time_origin else NA_real_,
       LAST_OBS_H = if (length(actual)) max(source_time[actual]) - s$time_origin else NA_real_,
       TLAST_QUANT_H = if (status == "excluded") NA_real_ else last_quant, AUC_LAST_H = last_quant, PROC_LAST_H = proc_last,
@@ -841,6 +884,7 @@ pkapp_nca <- function(data, specification) {
       observation_time_complete = all(parsed_time$error[original_rows] == ""),
       n_input = length(all), n_missing_time = n_missing_time, n_missing_concentration = n_missing_concentration,
       n_excluded = n_excluded, warning = profile_warning, predose_qc = qc, dose_review = dose_review)
+    if (!is.null(extrapolated$area)) summaries[[length(summaries)]]$c0_extrapolation <- extrapolated[c("value", "slope", "time_h", "concentration", "area")]
     if (length(profile_warning)) warnings <- c(warnings, paste0("Profile ", g, ": ", paste(profile_warning, collapse = "; ")))
   }
   result <- do.call(rbind, rows); rownames(result) <- NULL; rownames(audit) <- NULL
@@ -850,7 +894,7 @@ pkapp_nca <- function(data, specification) {
     result$NCA_EXCLUDE %in% "All original eligible observations are BLQ; no quantifiable endpoint or observed peak time"
   if (any(is.na(result$AVAL) & !policy_tmax)) warnings <- c(warnings, "計算できないパラメータがあります。NCA_EXCLUDEのパラメータ別の理由を確認してください。")
   missing_start <- is.na(result$AVAL) & result$PARAMCD %in% c("AUCLST", "AUCPART", "AUCPROC", "AUCINT") &
-    !is.na(result$NCA_EXCLUDE) & grepl("Missing concentration at the requested start|predose measurement", result$NCA_EXCLUDE)
+    !is.na(result$NCA_EXCLUDE) & grepl("Missing concentration at the requested start|predose measurement|ack-extrapolat", result$NCA_EXCLUDE)
   if (any(missing_start)) warnings <- c(warnings, "AUCの開始濃度がありません。投与基準時刻から解析する場合は明示的なC0補完設定と投与前値の条件を確認してください。")
   original_used <- audit$ROW[!is.na(audit$ROW) & (audit$USE_AUC | audit$USE_OBS | audit$USE_AUCPROC | audit$STATUS %in% c("c0_source", "aucint_source"))]
   counts <- c(input = n, used = length(unique(original_used)), excluded = n - length(unique(original_used)),
@@ -892,7 +936,8 @@ desktop_nca_derived_parameters <- function() c(
   AUCIFOD = "Dose-normalized AUC Infinity Obs (absolute mg dose)", CLFO = "Apparent Clearance Obs (CL/F)",
   VZFO = "Apparent Volume Lambda z Obs (Vz/F)", CLFOWT = "Apparent Clearance Obs (CL/F) per kg",
   VZFOWT = "Apparent Volume Lambda z Obs (Vz/F) per kg", CLFOBSA = "Apparent Clearance Obs (CL/F) per m2",
-  VZFOBSA = "Apparent Volume Lambda z Obs (Vz/F) per m2")
+  VZFOBSA = "Apparent Volume Lambda z Obs (Vz/F) per m2",
+  CLO = "Total CL Obs", VZO = "Vz Obs")
 desktop_dose_input_signature <- function(data, context) {
   profile <- desktop_assembly_profile_columns(data) %||% character()
   columns <- unique(c(unlist(context$columns, use.names = FALSE), profile,
@@ -1025,7 +1070,7 @@ desktop_nca_derived_apply <- function(value, source, s) {
   if (!length(requested)) return(value)
   s <- utils::modifyList(desktop_nca_terminal_defaults(), s, keep.null = TRUE)
   parameters <- desktop_nca_derived_parameters()[requested]
-  units <- c(CMAXD = "1/L", AUCLSTD = "h/L", AUCIFOD = "h/L", CLFO = "L/h", VZFO = "L", CLFOWT = "L/h/kg", VZFOWT = "L/kg", CLFOBSA = "L/h/m2", VZFOBSA = "L/m2")
+  units <- c(CMAXD = "1/L", AUCLSTD = "h/L", AUCIFOD = "h/L", CLFO = "L/h", VZFO = "L", CLFOWT = "L/h/kg", VZFOWT = "L/kg", CLFOBSA = "L/h/m2", VZFOBSA = "L/m2", CLO = "L/h", VZO = "L")
   context <- desktop_covariate_context(source)
   source_groups <- desktop_pk_group(source, c(s$id, unlist(s$groups, use.names = FALSE)))$group
   mapping <- unlist(value$trace$output_key_mapping)
@@ -1065,6 +1110,7 @@ desktop_nca_derived_apply <- function(value, source, s) {
     if (d$basis != "absolute") dose$body_size <- size
     routes <- unique(as.character(source[[d$route_column]][rows]))
     ev <- length(routes) == 1L && !is.na(routes) && nzchar(trimws(routes)) && routes %in% unlist(d$extravascular_values)
+    iv <- length(routes) == 1L && !is.na(routes) && grepl("INTRAVEN|^I\\.?V\\.?( |$)|静注|静脈|点滴", toupper(trimws(routes)))
     dose$route <- routes
     if (length(routes) != 1L) dose$reason <- "ambiguous_route"
     else if (is.na(routes) || !nzchar(trimws(routes))) dose$reason <- "missing_route"
@@ -1085,22 +1131,23 @@ desktop_nca_derived_apply <- function(value, source, s) {
       reason <- common; number <- NA_real_; dependencies <- list()
       if (!nzchar(reason)) {
         endpoint <- if (code == "CMAXD") "CMAX" else if (code == "AUCLSTD") "AUCLST" else "AUCIFO"
-        if (code %in% c("CMAXD", "AUCLSTD", "AUCIFOD", "CLFO")) {
+        if (code %in% c("CMAXD", "AUCLSTD", "AUCIFOD", "CLFO", "CLO")) {
           dependencies$endpoint <- dependency(endpoint)
           reason <- dependencies$endpoint$reason
           if (!nzchar(reason) && code == "CLFO" && !ev) reason <- "unsupported_route"
+          if (!nzchar(reason) && code == "CLO" && !iv) reason <- "unsupported_route_not_iv"
           if (!nzchar(reason)) {
             endpoint_value <- dependencies$endpoint$value * concentration$factor
-            if (code == "CLFO" && endpoint_value <= 0) reason <- "dependency_unavailable_AUCIFO"
+            if (code %in% c("CLFO", "CLO") && endpoint_value <= 0) reason <- "dependency_unavailable_AUCIFO"
             else {
-              number <- if (code == "CLFO") dose$value / endpoint_value else endpoint_value / dose$value
+              number <- if (code %in% c("CLFO", "CLO")) dose$value / endpoint_value else endpoint_value / dose$value
               if (dependencies$endpoint$value > 0 && (endpoint_value == 0 || number == 0)) reason <- "numeric_range"
             }
           }
         } else {
-          parent <- if (code == "VZFO") "CLFO" else if (code %in% c("CLFOWT", "CLFOBSA")) "CLFO" else "VZFO"
+          parent <- if (code == "VZO") "CLO" else if (code == "VZFO") "CLFO" else if (code %in% c("CLFOWT", "CLFOBSA")) "CLFO" else "VZFO"
           dependencies$parent <- compute(parent)
-          denominator <- if (code == "VZFO") dependency("LAMZ") else if (endsWith(code, "WT")) weight else bsa
+          denominator <- if (code %in% c("VZFO", "VZO")) dependency("LAMZ") else if (endsWith(code, "WT")) weight else bsa
           dependencies$denominator <- denominator
           reason <- if (nzchar(dependencies$parent$reason)) dependencies$parent$reason else denominator$reason
           if (!nzchar(reason) && denominator$value <= 0) reason <- "dependency_unavailable_LAMZ"
@@ -1149,7 +1196,7 @@ desktop_nca_derived_apply <- function(value, source, s) {
   value$trace$warnings <- value$warnings
   value$trace$derived <- list(version = 1L, canonical_units = "mg, mg/L, h, kg, cm, m2", codes = "Application-defined PARAMCDs, not a CDISC mapping", profiles = traces,
     covariate_context = context, formulas = list(CMAXD = "Cmax_mg_per_L / dose_mg", AUCLSTD = "AUClast_mg_h_per_L / dose_mg", AUCIFOD = "AUCinf_obs_mg_h_per_L / dose_mg",
-      CLFO = "dose_mg / AUCinf_obs_mg_h_per_L", VZFO = "CLFO / lambda_z_per_h", size_normalization = "absolute apparent parameter / selected weight_kg or BSA_m2"))
+      CLFO = "dose_mg / AUCinf_obs_mg_h_per_L", VZFO = "CLFO / lambda_z_per_h", CLO = "dose_mg / AUCinf_obs_mg_h_per_L, intravenous only", VZO = "CLO / lambda_z_per_h", size_normalization = "absolute apparent parameter / selected weight_kg or BSA_m2"))
   value
 }
 desktop_explore_groups <- function(data, columns = character()) {
@@ -1309,6 +1356,10 @@ desktop_nca_terminal_apply <- function(value, source, s) {
   parameters <- c(LAMZ = "Lambda z", LAMZHL = "Half-Life Lambda z",
     AUCIFO = "AUC Infinity Obs", AUCPEO = "AUC %Extrapolation Obs")
   units <- c(LAMZ = "1/h", LAMZHL = "h", AUCIFO = if (nzchar(value$trace$concentration_unit)) paste0("h*", value$trace$concentration_unit) else NA_character_, AUCPEO = "%")
+  # Share of AUCinf that lies between the dose and the first sample.
+  back <- identical(s$c0_method, "backextrap")
+  if (back) { parameters <- c(parameters, AUCPBEO = "AUC %Back Extrapolation Obs"); units <- c(units, AUCPBEO = "%") }
+  endpoints <- c("AUCIFO", "AUCPEO", if (back) "AUCPBEO")
   audit <- value$trace$rows
   audit$TERMINAL_ELIGIBLE <- FALSE; audit$USE_TERMINAL <- FALSE; audit$TERMINAL_REASON <- "outside_analysis_interval"
   traces <- list(); additions <- list(); warnings <- character()
@@ -1360,7 +1411,7 @@ desktop_nca_terminal_apply <- function(value, source, s) {
     }
     values <- stats::setNames(rep(NA_real_, length(parameters)), names(parameters))
     reasons <- stats::setNames(rep(rejection, length(parameters)), names(parameters))
-    qc <- character(); extrapolation <- NA_real_; auc <- NA_real_
+    share <- NA_real_; qc <- character(); extrapolation <- NA_real_; auc <- NA_real_
     if (!is.null(selected) && !nzchar(rejection)) {
       fit <- selected$diagnostics
       if (fit$r.squared < s$terminal_min_r_squared) qc <- c(qc, "r_squared_below_threshold")
@@ -1384,10 +1435,13 @@ desktop_nca_terminal_apply <- function(value, source, s) {
           auc <- parameter("AUCLST") + tail
           extrapolation <- 100 * (tail / auc)
           if (!all(is.finite(c(tail, auc, extrapolation))) || tail <= 0 || auc <= 0 || extrapolation <= 0) auc_reason <- "aucinf_numeric_range"
-          else values[c("AUCIFO", "AUCPEO")] <- c(auc, extrapolation)
+          else {
+            values[c("AUCIFO", "AUCPEO")] <- c(auc, extrapolation)
+            if (back) { share <- 100 * (group$c0_extrapolation$area %||% 0) / auc; values["AUCPBEO"] <- share }
+          }
         }
       }
-      reasons[c("AUCIFO", "AUCPEO")] <- auc_reason
+      reasons[endpoints] <- auc_reason
       if (length(qc) && s$terminal_qc_action == "withhold") {
         values[] <- NA_real_
         reasons[reasons == ""] <- paste(qc, collapse = ";")
@@ -1395,8 +1449,8 @@ desktop_nca_terminal_apply <- function(value, source, s) {
       if (is.finite(extrapolation) && extrapolation > s$aucinf_max_extrap_pct) {
         qc <- c(qc, "extrapolation_above_threshold")
         if (s$terminal_qc_action == "withhold") {
-          values[c("AUCIFO", "AUCPEO")] <- NA_real_
-          reasons[c("AUCIFO", "AUCPEO")] <- vapply(reasons[c("AUCIFO", "AUCPEO")], function(x) paste(c(x[nzchar(x)], "extrapolation_above_threshold"), collapse = ";"), character(1))
+          values[endpoints] <- NA_real_
+          reasons[endpoints] <- vapply(reasons[endpoints], function(x) paste(c(x[nzchar(x)], "extrapolation_above_threshold"), collapse = ";"), character(1))
         }
       }
     }
@@ -1405,7 +1459,7 @@ desktop_nca_terminal_apply <- function(value, source, s) {
       audit$TERMINAL_ELIGIBLE[profile] <- FALSE
       audit$TERMINAL_REASON[profile] <- group$dose_review$reason
     }
-    warning <- unique(c(reasons[nzchar(reasons)], qc))
+    warning <- unique(c(reasons[nzchar(reasons)], qc, if (is.finite(share) && share > 20) "back_extrapolation_above_20_pct"))
     added <- base[rep(1L, length(parameters)), , drop = FALSE]
     added$PARAMCD <- names(parameters); added$PARAM <- unname(parameters); added$AVAL <- unname(values); added$AVALU <- unname(units)
     added$NCA_EXCLUDE <- ifelse(nzchar(reasons), reasons, NA_character_)
@@ -1731,7 +1785,8 @@ desktop_rule_label <- function(x) {
     outside_range_height = "身長が運用上の確認範囲外です。依存する計算を保留します",
     outside_range_bsa = "体表面積が運用上の確認範囲外です。依存する計算を保留します",
     oral_quantifiable_time_zero = "単回経口投与の基準時刻に定量可能な実測濃度があります。記録と投与時刻を確認してください",
-    unsupported_dose_unit_or_basis = "投与量の単位と基準が未対応、または一致しません", unsupported_route = "この経路では見かけのCL/F・Vz/Fを計算しません",
+    unsupported_dose_unit_or_basis = "投与量の単位と基準が未対応、または一致しません", unsupported_route = "この経路では見かけのCL/F・Vz/Fを計算しません", unsupported_route_not_iv = "静注ではないためCL・Vzを計算しません",
+    back_extrapolation_above_20_pct = "逆外挿した部分がAUCinfの20%を超えています。投与直後の採血が足りないおそれがあります",
     ambiguous_route = "解析単位内の投与経路が一致しません", missing_route = "投与経路がありません", unsupported_dosing_context = "追加PKは単回投与または独立した単回投与期が対象です",
     unsupported_concentration_unit = "濃度の質量・体積単位を換算できません",
     dependency_unavailable_CMAX = "採用可能なCmaxがありません", dependency_unavailable_AUCLST = "採用可能なAUClastがありません",
@@ -1794,7 +1849,7 @@ desktop_rule_label <- function(x) {
     terminal_excludes_tlast = "終末相の終点が最終定量時点と一致しません", missing_original_clast = "最終定量時点の実測濃度を特定できません",
     aucinf_numeric_range = "AUC∞の計算値が扱える数値範囲外です", extrapolation_above_threshold = "AUC∞の外挿率が閾値を超えています",
     selected = "終末相に選択", not_selected = "終末相の候補・未選択",
-    c0 = "C0補完", c0_zero = "C0を0で補完", c0_predose = "C0に投与前値を使用",
+    c0 = "C0補完", c0_zero = "C0を0で補完", c0_predose = "C0に投与前値を使用", c0_backextrap = "C0を逆外挿", imputed_c0_backextrap = "C0を逆外挿",
     c0_source = "C0のコピー元", aucint_source = "終了時点の補間に使用", imputed_c0_zero = "C0を0で補完", imputed_c0_predose = "C0に投与前値を使用")
   if (is.na(x)) return("—")
   if (x %in% names(labels)) return(unname(labels[x]))
@@ -1835,6 +1890,14 @@ desktop_nca_diagnostic_label <- function(x) {
     "C0 was imputed for an intravenous dose without back-extrapolation; AUC may be underestimated after an intravenous bolus" = "静注の解析単位でC0を補完しました（逆外挿ではありません）。静注ボーラスではAUCが低く出るおそれがあります。点滴静注の場合は投与時間を確認してください",
     "The last quantifiable concentration is before the requested end; the fixed-interval AUC is not extrapolated" = "最後の定量値が解析終了より前のため、固定区間AUCは算出しません（外挿なし）",
     "Used only to interpolate the concentration at the analysis end" = "解析終了時点の濃度を補間するためだけに使用しました",
+    "Back-extrapolation of C0 requires an intravenous bolus route in the route column" = "経路の列から静注ボーラスと確認できないため、C0を逆外挿しません",
+    "Back-extrapolation of C0 needs two samples after the dose" = "投与後の採血が2点ないため、C0を逆外挿できません",
+    "Back-extrapolation of C0 needs the first two samples after the dose to be quantifiable" = "投与後の最初の2点に定量値でない採血があるため、C0を逆外挿できません",
+    "Concentrations do not decline over the first two samples after the dose; C0 is not back-extrapolated" = "投与後の最初の2点で濃度が下がっていないため、C0を逆外挿しません",
+    "C0 is not calculated when the analysis starts after the dose" = "投与より後から解析するため、C0は計算しません",
+    "No quantifiable concentration at the dose time" = "投与時刻に定量可能な濃度がありません",
+    "A zero or BLQ value recorded at the dose time was kept as the starting value; AUC may be underestimated after an intravenous bolus" = "投与時刻に記録された0またはBLQを開始値として使いました。静注ボーラスではAUCが低く出るおそれがあります。投与前の採血なら、時刻の記録を確認してください",
+    "C0 was back-extrapolated although the route does not state a bolus; do not use it for an infusion" = "経路にボーラスと書かれていない静注でC0を逆外挿しました。点滴静注には使えません",
     "profile requires review" = "解析単位の確認が必要です")
   if (x %in% names(labels)) return(unname(labels[x]))
   if (grepl("^Invalid numeric data in source rows [0-9, ]+$", x))
@@ -1854,7 +1917,7 @@ desktop_nca_diagnostic_label <- function(x) {
     translated <- desktop_nca_diagnostic_label(substring(x, nchar(prefix) + 1L))
     if (!is.na(translated)) return(paste0(gsub(" terminal", " 終末相", sub("Profile ", "解析単位 ", prefix, fixed = TRUE), fixed = TRUE), translated))
   }
-  codes <- c("CMAX", "TMAX", "AUCLST", "AUCPART", "AUCPROC", "AUCINT", "LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", names(desktop_nca_derived_parameters()))
+  codes <- c("CMAX", "TMAX", "AUCLST", "AUCPART", "AUCPROC", "AUCINT", "C0", "LAMZ", "LAMZHL", "AUCIFO", "AUCPEO", "AUCPBEO", names(desktop_nca_derived_parameters()))
   prefix <- regmatches(x, regexpr(paste0("^(Profile [0-9]+|", paste(codes, collapse="|"), "): "), x))
   if (length(prefix) && nzchar(prefix)) {
     translated <- desktop_nca_diagnostic_label(substring(x, nchar(prefix) + 1L))
