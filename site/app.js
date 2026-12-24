@@ -142,7 +142,8 @@ function limitC0() {
   $("c0-box").hidden = isSteady() && !bolus; $("predose-box").hidden = bolus;
   $("c0-note").hidden = !bolus; state.c0 = bolus ? "backextrap" : "none"; if (select.selectedOptions[0].disabled) select.value = state.c0;
 }
-const untouched = () => conditions().every(e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.id === "c0_method" ? e.value === state.c0 : e.tagName === "SELECT" ? e.selectedIndex === 0 : e.value === e.defaultValue);
+// A list that has no choices yet has index -1, which is also untouched.
+const untouched = () => conditions().every(e => e.type === "checkbox" ? e.checked === e.defaultChecked : e.id === "c0_method" ? e.value === state.c0 : e.tagName === "SELECT" ? e.selectedIndex <= 0 : e.value === e.defaultValue);
 const conditions = () => all("#settings section:nth-of-type(2) :is(select,input)");
 function resetConditions() {
   // Conditions chosen for one dataset can be wrong for the next, so each starts from the defaults.
