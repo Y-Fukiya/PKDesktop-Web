@@ -1,0 +1,23 @@
+:root{--ink:#20333b;--muted:#5a6b72;--line:#d9e3e5;--soft:#eef4f4;--accent:#176b79}
+*{box-sizing:border-box}html{scroll-padding-top:20px}
+body{margin:0;color:var(--ink);background:#fff;font:16px/1.8 -apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif}
+a{color:var(--accent)}:focus-visible{outline:3px solid #e0a030;outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;padding:20px max(24px,calc((100vw - 1120px)/2));background:var(--soft);border-bottom:1px solid var(--line)}
+h1{font-size:24px;line-height:1.4;margin:0}header p{margin:0;color:var(--muted);font-size:15px}
+.open{display:inline-block;padding:9px 20px;border-radius:7px;background:var(--accent);color:#fff;font-weight:600;font-size:15px;text-decoration:none}
+.page{max-width:1168px;margin:0 auto;padding:28px 24px 64px;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
+nav{position:sticky;top:20px;font-size:14px}nav ol{list-style:none;margin:0;padding:0}nav a{display:block;padding:7px 0;text-decoration:none}nav a:hover{text-decoration:underline}
+main>section{margin-top:56px}main p,main li,dd{max-width:44em}
+h2{font-size:22px;line-height:1.4;margin:0 0 12px;padding-bottom:8px;border-bottom:2px solid var(--accent)}h3{font-size:17px;margin:28px 0 6px}
+p{margin:0 0 14px}ul,ol{padding-left:1.5em;margin:0 0 18px}li{margin-bottom:8px}
+.steps b{display:block}.steps li::marker{font-weight:700;color:var(--accent)}
+.caution{padding:14px 18px;border:1px solid #e3c587;background:#fdf6e7;border-radius:8px}.caution p{margin:0}.caution p+p{margin-top:6px;font-size:15px}
+.try{margin-top:24px;padding:16px 20px 4px;background:var(--soft);border-radius:8px}.try h3{margin-top:0}
+figure{margin:22px 0 26px}img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px}figcaption{margin-top:6px;font-size:14px;color:var(--muted)}
+.scroll{overflow-x:auto;margin:10px 0 20px}table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.65}th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}thead th{background:var(--soft);white-space:nowrap}tbody th{font-weight:600;min-width:7.5em}
+.data{font-size:14px;font-variant-numeric:tabular-nums}.data :is(th,td){white-space:nowrap}
+pre{overflow-x:auto;padding:14px 18px;background:var(--soft);border-radius:8px;font:14px/1.6 ui-monospace,Menlo,Consolas,monospace}code{font-size:.92em;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+dt{font-weight:700;margin-top:20px}dd{margin:4px 0 0}dl{margin:0 0 28px}.end{margin-top:36px}
+@media(max-width:860px){.page{grid-template-columns:minmax(0,1fr);gap:24px;padding:18px 16px 48px}header{padding:16px}nav{position:static;order:0;border-bottom:1px solid var(--line);padding-bottom:12px}nav ol{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}nav a{padding:9px 0}
+main>section{margin-top:44px}.wide thead{display:none}.wide tr{display:block;padding:12px 0;border-bottom:1px solid var(--line)}.wide :is(th,td){display:block;border:0;padding:2px 0}.wide td:nth-child(2)::before{content:"初期値：";color:var(--muted)}.wide td:nth-child(3)::before{content:"変えるとき：";color:var(--muted)}}
+@media print{nav,.open{display:none}.page{display:block}figure,tr,dt{break-inside:avoid}}
