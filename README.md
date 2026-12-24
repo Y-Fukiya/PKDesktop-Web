@@ -4,6 +4,8 @@
 
 公開先：https://y-fukiya.github.io/PKDesktop-Web/
 
+使い方：https://y-fukiya.github.io/PKDesktop-Web/guide/
+
 ## 計算方法と注意点
 
 - NCAは、R用パッケージPKNCAを使うローカル版の計算をそのまま動かしています。画面の「ローカル版と同じ値か確かめる」で照合できます。
@@ -51,6 +53,7 @@
 - `site/nca_core.R`、`site/nca_mcp_contract.json`：ローカル版の計算をそのまま写したもの。`tools/build.R` が作るので、直接編集しません。
 - `site/web_api.R`：画面と計算のつなぎ。SASファイルの読み込みには、Rのhavenを使います。
 - `site/import.js`：CSVの読み取り、列の割り当て、入力の確認。
+- `site/guide/`：使い方の説明書、画面の画像、読み込みを試す見本CSV。画面を変えたら、文章と画像も見直します。
 - `site/data/`：合成データと、照合に使うローカル版の値。
 - `tools/demo_data.R`：合成データの作り方。
 - `tools/check_steady.R`：反復投与の値を、手書きの式とPKNCAの関数に照らして確かめます。
